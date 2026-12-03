@@ -45,6 +45,7 @@
 #include "Upgrade/OutlierUpgradeComponent.h"
 #include "Weapon/WeaponBase.h"
 #include "Weapon/RangedWeaponBase.h"
+#include "Weapon/LaserWeapon.h"
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "GAS/Attributes/OutlierVitalAttributeSet.h"
 #include "GAS/Attributes/OutlierPartnerMovementAttributeSet.h"
@@ -178,6 +179,7 @@ void APartnerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 		AWeaponBase* WeaponToRemove = GetCurrentWeapon();
 		const bool bOwnsWeapon = IsValid(WeaponToRemove) && WeaponToRemove->GetOwner() == this;
+		SetLaserWeapon(nullptr);
 		EquipWeapon(nullptr);
 		if (bOwnsWeapon)
 		{
@@ -506,6 +508,12 @@ void APartnerCharacter::BindGasCombatObservers()
 		StunMultiplierChangedHandle = OutlierAbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(Attribute)
 			.AddUObject(this, &APartnerCharacter::HandleStunMultiplierChanged);
 	}
+	if (!AttackStunnedTagChangedHandle.IsValid())
+	{
+		AttackStunnedTagChangedHandle = OutlierAbilitySystemComponent->RegisterGameplayTagEvent(
+			OutlierGameplayTags::State::Stunned(), EGameplayTagEventType::NewOrRemoved)
+			.AddUObject(this, &APartnerCharacter::HandleAttackStunnedTagChanged);
+	}
 	// Upgrades may already have been projected before possession/rebinding.
 	CachedWeaponDamageModifiers.StunMultiplier = OutlierAbilitySystemComponent->GetNumericAttribute(Attribute);
 }
@@ -513,14 +521,27 @@ void APartnerCharacter::BindGasCombatObservers()
 void APartnerCharacter::UnbindGasCombatObservers()
 {
 	if (OutlierAbilitySystemComponent)
+	{
 		OutlierAbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
 			UOutlierPartnerCombatAttributeSet::GetBasicAttackStunMultiplierAttribute()).Remove(StunMultiplierChangedHandle);
+		OutlierAbilitySystemComponent->RegisterGameplayTagEvent(
+			OutlierGameplayTags::State::Stunned(), EGameplayTagEventType::NewOrRemoved).Remove(AttackStunnedTagChangedHandle);
+	}
 	StunMultiplierChangedHandle.Reset();
+	AttackStunnedTagChangedHandle.Reset();
 }
 
 void APartnerCharacter::HandleStunMultiplierChanged(const FOnAttributeChangeData& ChangeData)
 {
 	CachedWeaponDamageModifiers.StunMultiplier = ChangeData.NewValue;
+}
+
+void APartnerCharacter::HandleAttackStunnedTagChanged(const FGameplayTag Tag, int32 NewCount)
+{
+	if (NewCount > 0 && (HasAuthority() || IsLocallyControlled()) && CombatComponent && IsValid(LaserWeapon))
+	{
+		CombatComponent->CancelLaserInput();
+	}
 }
 
 void APartnerCharacter::HandlePartnerCooldownTagChanged(const FGameplayTag CooldownTag, int32 NewCount)
@@ -873,7 +894,21 @@ void APartnerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 
 	// Started 뒤 액션이 취소된 경우에도 공격 의도를 남기지 않는다.
 	EnhancedInputComponent->BindAction(PartnerInputConfig->AttackAction, ETriggerEvent::Canceled,
-		this, &APartnerCharacter::ResetAccelerateInput);
+		this, &APartnerCharacter::HandleAttackInputCanceled);
+
+#if WITH_EDITOR
+	OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Input binding Partner=%s Action=%s"),
+		*GetNameSafe(this), *GetNameSafe(PartnerInputConfig->LaserAttackAction));
+#endif
+	if (PartnerInputConfig->LaserAttackAction)
+	{
+		EnhancedInputComponent->BindAction(PartnerInputConfig->LaserAttackAction, ETriggerEvent::Started,
+			this, &APartnerCharacter::HandleLaserAttackStarted);
+		EnhancedInputComponent->BindAction(PartnerInputConfig->LaserAttackAction, ETriggerEvent::Completed,
+			this, &APartnerCharacter::HandleLaserAttackReleased);
+		EnhancedInputComponent->BindAction(PartnerInputConfig->LaserAttackAction, ETriggerEvent::Canceled,
+			this, &APartnerCharacter::HandleLaserAttackCanceled);
+	}
 
 	// AreaOfEffect
 	EnhancedInputComponent->BindAction(PartnerInputConfig->AreaOfEffectAction,	ETriggerEvent::Started,   this, &APartnerCharacter::AreaOfEffect);
@@ -967,7 +1002,203 @@ void APartnerCharacter::TryStartAttack()
 
 void APartnerCharacter::TryStopAttack()
 {
-	StopWeaponAttack();
+	if (CombatComponent)
+	{
+		CombatComponent->TryStopAttack();
+	}
+}
+
+void APartnerCharacter::HandleAttackInputCanceled()
+{
+	if (CombatComponent)
+	{
+		CombatComponent->TryCancelAttack();
+	}
+}
+
+void APartnerCharacter::HandleLaserAttackStarted()
+{
+#if WITH_EDITOR
+	OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Pressed Partner=%s Laser=%s Combat=%s"),
+		*GetNameSafe(this), *GetNameSafe(GetLaserWeapon()), *GetNameSafe(CombatComponent));
+#endif
+	NotifyStandbyActivity();
+	if (CombatComponent)
+	{
+		CombatComponent->TryStartLaserCharge(true);
+	}
+}
+
+void APartnerCharacter::HandleLaserAttackReleased()
+{
+#if WITH_EDITOR
+	OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Released Partner=%s Laser=%s"),
+		*GetNameSafe(this), *GetNameSafe(GetLaserWeapon()));
+#endif
+	if (CombatComponent)
+	{
+		CombatComponent->TryStopLaserCharge();
+	}
+}
+
+void APartnerCharacter::HandleLaserAttackCanceled()
+{
+	if (CombatComponent)
+	{
+		CombatComponent->TryStopLaserCharge(true);
+	}
+}
+
+void APartnerCharacter::EquipWeapon(AWeaponBase* Weapon)
+{
+	if (HasAuthority() && GetCurrentWeapon() != Weapon)
+	{
+		if (CombatComponent)
+		{
+			CombatComponent->ResetAttackInput();
+		}
+		if (!Weapon)
+		{
+			SetLaserWeapon(nullptr);
+		}
+	}
+	Super::EquipWeapon(Weapon);
+	RefreshWeaponPresentation();
+}
+
+bool APartnerCharacter::EquipSuitWeapons(ARangedWeaponBase* Pistol, ALaserWeapon* Laser)
+{
+	if (!HasAuthority() || !IsValid(Pistol) || !IsValid(Laser)
+		|| Pistol->GetFireMode() != EWeaponFireMode::SemiAuto || Laser->GetFireMode() != EWeaponFireMode::Charge)
+	{
+		return false;
+	}
+
+	AWeaponBase* PreviousPistol = GetCurrentWeapon();
+	const bool bRemovePreviousPistol = IsValid(PreviousPistol) && PreviousPistol != Pistol && PreviousPistol->GetOwner() == this;
+	Pistol->SetActorHiddenInGame(false);
+	EquipWeapon(Pistol);
+	Pistol->ShowEquippedPresentation();
+	SetLaserWeapon(Laser);
+	if (bRemovePreviousPistol)
+	{
+		PreviousPistol->OnOwnerLost();
+	}
+	return true;
+}
+
+#if WITH_EDITOR
+void APartnerCharacter::RemoveEditorSuitWeapon(AWeaponBase* Weapon)
+{
+	if (!HasAuthority() || GetWorld()->WorldType != EWorldType::PIE || !IsValid(Weapon) || Weapon->GetOwner() != this)
+	{
+		return;
+	}
+	if (GetLaserWeapon() == Weapon)
+	{
+		SetLaserWeapon(nullptr);
+	}
+	else if (GetCurrentWeapon() == Weapon)
+	{
+		// 테스터가 지급한 권총만 회수할 때 기존 레이저 슬롯은 보존한다.
+		if (CombatComponent)
+		{
+			CombatComponent->ResetAttackInput();
+		}
+		Super::EquipWeapon(nullptr);
+		Weapon->OnOwnerLost();
+		RefreshWeaponPresentation();
+	}
+}
+#endif
+
+ALaserWeapon* APartnerCharacter::GetLaserWeapon() const
+{
+	return LaserWeapon.Get();
+}
+
+FPartnerCrosshairState APartnerCharacter::GetPartnerCrosshairState() const
+{
+	FPartnerCrosshairState State;
+	if (const ARangedWeaponBase* Pistol = Cast<ARangedWeaponBase>(GetCurrentWeapon());
+		IsValid(Pistol) && Pistol->IsEquipped() && Pistol->GetWeaponType() == EWeaponType::Pistol)
+	{
+		State.MaxAmmo = Pistol->GetMagazineSize();
+		State.CurrentAmmo = Pistol->GetCurrentAmmo();
+		if (CombatComponent)
+		{
+			State.bPistolReloading = CombatComponent->GetReloadPresentation(Pistol, State.PistolReloadProgress);
+		}
+	}
+	if (const ALaserWeapon* Laser = GetLaserWeapon(); IsValid(Laser) && Laser->IsEquipped())
+	{
+		State.bHasLaser = true;
+		State.ChargeProgress = Laser->GetChargePresentationProgress();
+	}
+	return State;
+}
+
+void APartnerCharacter::SetLaserWeapon(ALaserWeapon* Weapon)
+{
+	if (LaserWeapon == Weapon)
+	{
+		return;
+	}
+	if (CombatComponent)
+	{
+		CombatComponent->ResetAttackInput();
+	}
+
+	ALaserWeapon* PreviousLaser = LaserWeapon.Get();
+	LaserWeapon = Weapon;
+#if WITH_EDITOR
+	OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Slot updated Partner=%s Laser=%s"),
+		*GetNameSafe(this), *GetNameSafe(Weapon));
+#endif
+	if (IsValid(PreviousLaser) && PreviousLaser->GetOwner() == this)
+	{
+		PreviousLaser->OnOwnerLost();
+	}
+	if (IsValid(LaserWeapon))
+	{
+		LaserWeapon->SetActorHiddenInGame(false);
+		LaserWeapon->OnEquipped(this);
+		LaserWeapon->ShowEquippedPresentation();
+	}
+	RefreshWeaponPresentation();
+	ForceNetUpdate();
+}
+
+void APartnerCharacter::OnRep_LaserWeapon()
+{
+	RefreshWeaponPresentation();
+}
+
+void APartnerCharacter::RefreshWeaponPresentation()
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	const bool bLocalView = IsLocallyControlled();
+	// 레이저가 차징하거나 발사하는 동안에도 Pistol 메시와 1인칭 그림자를 사용한다.
+	const auto SetWeaponMeshVisible = [bLocalView](AWeaponBase* Weapon, bool bVisible)
+	{
+		if (!IsValid(Weapon))
+		{
+			return;
+		}
+		Weapon->GetFirstPersonWeaponMesh()->SetHiddenInGame(!bVisible);
+		Weapon->GetThirdPersonWeaponMesh()->SetHiddenInGame(!bVisible);
+		if (USkeletalMeshComponent* ShadowMesh = Weapon->GetShadowWeaponMesh())
+		{
+			ShadowMesh->SetCastShadow(bVisible && bLocalView);
+			ShadowMesh->SetCastHiddenShadow(bVisible && bLocalView);
+		}
+	};
+	SetWeaponMeshVisible(GetCurrentWeapon(), true);
+	SetWeaponMeshVisible(LaserWeapon, false);
 }
 
 void APartnerCharacter::HandleAutoReloadRequested()
@@ -992,7 +1223,7 @@ void APartnerCharacter::StopWeaponAttack()
 {
 	if (CombatComponent)
 	{
-		CombatComponent->TryStopAttack();
+		CombatComponent->TryCancelAttack();
 	}
 }
 
@@ -1001,6 +1232,7 @@ void APartnerCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
+	DOREPLIFETIME(APartnerCharacter, LaserWeapon);
 	DOREPLIFETIME(APartnerCharacter, MovementState);
 	DOREPLIFETIME(APartnerCharacter, MoveMode);
 	DOREPLIFETIME(APartnerCharacter, BoundaryState);
@@ -1037,13 +1269,14 @@ void APartnerCharacter::Tick(float DeltaSeconds)
 bool APartnerCharacter::CanEnterStandby() const
 {
 	if (!Controller || !CanAcceptInput() || bHiddenForEnemyPossession || IsHidden()
-		|| bScanning || bShieldActive || bIsAccelerate || MoveMode != EPartnerMoveMode::Normal)
+		|| bScanning || bShieldActive || bIsAccelerate || !IsManualMoveMode(MoveMode))
 	{
 		return false;
 	}
 	const AWeaponBase* Weapon = GetCurrentWeapon();
 	const ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(Weapon);
-	if ((Weapon && Weapon->IsAttacking()) || (RangedWeapon && RangedWeapon->IsReloading()))
+	if ((Weapon && Weapon->IsAttacking()) || (RangedWeapon && RangedWeapon->IsReloading())
+		|| (CombatComponent && CombatComponent->IsLaserCharging()))
 	{
 		return false;
 	}
@@ -1450,8 +1683,21 @@ void APartnerCharacter::NotifyActionKeyPressed(FKey Key)
 		TEXT("Event=PhysicalPress Partner=%s Key=%s BoostMatch=%d AttackMatch=%d BoostKeys=%d AttackKeys=%d"),
 		*GetNameSafe(this), *Key.ToString(), AccelerateInputKeys.Contains(Key), AttackInputKeys.Contains(Key),
 		AccelerateInputKeys.Num(), AttackInputKeys.Num());
-	if (AccelerateInputKeys.Contains(Key)) bAccelerateNeedsFreshPress = false;
-	if (AttackInputKeys.Contains(Key) && CombatComponent) CombatComponent->AllowAttackInput();
+	if (AccelerateInputKeys.Contains(Key))
+	{
+		bAccelerateNeedsFreshPress = false;
+	}
+	if (CombatComponent)
+	{
+		if (AttackInputKeys.Contains(Key))
+		{
+			CombatComponent->AllowAttackInput();
+		}
+		if (LaserAttackInputKeys.Contains(Key))
+		{
+			CombatComponent->AllowLaserInput();
+		}
+	}
 }
 
 void APartnerCharacter::BindLocalInputSettings()
@@ -1504,6 +1750,7 @@ void APartnerCharacter::UnbindLocalInputSettings()
 	AccelerateInputSubsystem.Reset();
 	AccelerateInputKeys.Reset();
 	AttackInputKeys.Reset();
+	LaserAttackInputKeys.Reset();
 	LogActionInputState(TEXT("UnbindSettings.After"));
 }
 
@@ -1536,6 +1783,9 @@ void APartnerCharacter::HandleAccelerateMappingsRebuilt()
 	}
 	AccelerateInputKeys = Subsystem->QueryKeysMappedToAction(Config->AccelerateAction);
 	AttackInputKeys = Subsystem->QueryKeysMappedToAction(Config->AttackAction);
+	LaserAttackInputKeys = Config->LaserAttackAction
+		? Subsystem->QueryKeysMappedToAction(Config->LaserAttackAction)
+		: TArray<FKey>();
 	LogActionInputState(TEXT("MappingsRebuilt.Queried"));
 	for (const FKey& Key : AccelerateInputKeys)
 	{
@@ -1545,12 +1795,26 @@ void APartnerCharacter::HandleAccelerateMappingsRebuilt()
 	{
 		OUTLIER_LOG(Partner, LogPartnerInputDebug, Display, TEXT("Event=MappedKey Partner=%s Action=Attack Key=%s"), *GetNameSafe(this), *Key.ToString());
 	}
+	for (const FKey& Key : LaserAttackInputKeys)
+	{
+		OUTLIER_LOG(Partner, LogPartnerInputDebug, Display, TEXT("Event=MappedKey Partner=%s Action=LaserAttack Key=%s"), *GetNameSafe(this), *Key.ToString());
+	}
 	// UI는 Toggle의 Release만으로 꺼지지 않는다. 매핑 전환에서 의도까지 명시적으로 폐기한다.
 	if (AccelerateInputKeys.IsEmpty() || Subsystem->GetInputMode().HasTag(FirstPersonInputModeTags::UI()))
 	{
 		ResetAccelerateInput();
 	}
-	else if (AttackInputKeys.IsEmpty() && CombatComponent) CombatComponent->ResetAttackInput();
+	else if (CombatComponent)
+	{
+		if (AttackInputKeys.IsEmpty())
+		{
+			CombatComponent->TryCancelAttack();
+		}
+		if (LaserAttackInputKeys.IsEmpty())
+		{
+			CombatComponent->CancelLaserInput();
+		}
+	}
 }
 
 void APartnerCharacter::HandleLocalInputSettingsInitialized(const UEnhancedInputUserSettings* Settings)

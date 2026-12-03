@@ -11,6 +11,7 @@
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterInventoryComponent.h"
 #include "Weapon/WeaponBase.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "OutlierPlayerState.h"
 #include "Save/OutlierCheckpoint.h"
@@ -4619,12 +4620,14 @@ bool AOutlierGameMode::ReloadArenaAndRespawnPair(
 		? RestoredInventory->GetWeaponInSlot(EWeaponSlot::Primary) : nullptr;
 	const AWeaponBase* RestoredPistol = RestoredInventory
 		? RestoredInventory->GetWeaponInSlot(EWeaponSlot::Secondary) : nullptr;
-	const AWeaponBase* RestoredPartnerWeapon = NewPartner->GetCurrentWeapon();
+	const AWeaponBase* RestoredPartnerPistol = NewPartner->GetCurrentWeapon();
+	const ALaserWeapon* RestoredPartnerLaser = NewPartner->GetLaserWeapon();
 	if (bApplyPresetLoadout && (NewShooter->GetAppliedPresentation() != EShooterPresentation::Suit
 		|| !RestoredRifle || RestoredRifle->GetClass() != RestoreRifleClass.Get()
 		|| !RestoredPistol || RestoredPistol->GetClass() != RestorePistolClass.Get()
 		|| NewShooter->GetCurrentWeapon() != RestoredRifle
-		|| !RestoredPartnerWeapon || RestoredPartnerWeapon->GetClass() != RestorePartnerWeaponClass.Get()))
+		|| !RestoredPartnerPistol || RestoredPartnerPistol->GetClass() != FixedLoadout.PartnerPistolClass.Get()
+		|| !RestoredPartnerLaser || RestoredPartnerLaser->GetClass() != FixedLoadout.PartnerLaserClass.Get()))
 	{
 		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Required suit/weapon restoration failed; aborting Generation=%u"), ReloadGeneration);
 		NewShooter->CleanupOwnedWeapons();
@@ -6428,17 +6431,30 @@ bool AOutlierGameMode::BuildFixedRestoreLoadout(FOutlierLoadoutSnapshot& Snapsho
 {
 	const AWeaponBase* Rifle = RestoreRifleClass ? RestoreRifleClass->GetDefaultObject<AWeaponBase>() : nullptr;
 	const AWeaponBase* Pistol = RestorePistolClass ? RestorePistolClass->GetDefaultObject<AWeaponBase>() : nullptr;
-	if (!Rifle || !Pistol || !RestorePartnerWeaponClass
+	UClass* LegacyClass = RestorePartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PartnerPistolClass = RestorePartnerPistolClass.Get();
+	UClass* PartnerLaserClass = RestorePartnerLaserClass.Get();
+	if (!PartnerPistolClass)
+	{
+		PartnerPistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : nullptr;
+	}
+	if (!PartnerLaserClass)
+	{
+		PartnerLaserClass = bLegacyLaser ? LegacyClass : nullptr;
+	}
+	if (!Rifle || !Pistol || !PartnerPistolClass || !PartnerLaserClass
 		|| RestoreRifleClass->HasAnyClassFlags(CLASS_Abstract)
 		|| RestorePistolClass->HasAnyClassFlags(CLASS_Abstract)
-		|| RestorePartnerWeaponClass->HasAnyClassFlags(CLASS_Abstract)
+		|| PartnerPistolClass->HasAnyClassFlags(CLASS_Abstract)
+		|| PartnerLaserClass->HasAnyClassFlags(CLASS_Abstract)
 		|| Rifle->GetWeaponType() != EWeaponType::Rifle
 		|| Pistol->GetWeaponType() != EWeaponType::Pistol)
 	{
-		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Set concrete Rifle, Pistol and Partner weapon BP classes in GameMode Class Defaults > Loadout > Restore. Mode=%s Rifle=%s Pistol=%s Partner=%s"),
+		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Set concrete Shooter Rifle/Pistol and Partner Pistol/Laser classes in GameMode Loadout Restore. Mode=%s Rifle=%s Pistol=%s PartnerPistol=%s PartnerLaser=%s"),
 			*GetPathNameSafe(GetClass()),
 			*GetNameSafe(RestoreRifleClass.Get()), *GetNameSafe(RestorePistolClass.Get()),
-			*GetNameSafe(RestorePartnerWeaponClass.Get()));
+			*GetNameSafe(PartnerPistolClass), *GetNameSafe(PartnerLaserClass));
 		return false;
 	}
 
@@ -6449,7 +6465,9 @@ bool AOutlierGameMode::BuildFixedRestoreLoadout(FOutlierLoadoutSnapshot& Snapsho
 	FOutlierWeaponSnapshot& Secondary = Snapshot.SlotSnapshots[static_cast<int32>(EWeaponSlot::Secondary)];
 	Secondary.WeaponClass = RestorePistolClass;
 	Secondary.CurrentAmmo = INDEX_NONE;
-	Snapshot.PartnerWeaponClass = RestorePartnerWeaponClass;
+	Snapshot.PartnerPistolClass = PartnerPistolClass;
+	Snapshot.PartnerLaserClass = PartnerLaserClass;
+	Snapshot.PartnerWeaponClass = nullptr;
 	Snapshot.CurrentSlot = EWeaponSlot::Primary;
 	return true;
 }
@@ -6490,22 +6508,40 @@ void AOutlierGameMode::RestorePairLoadout(
 		Inventory->RestoreLoadout(Snapshot, bRestoreCheckpointAmmo);
 	}
 
-	// Partner 는 InventoryComponent 가 없고 무기도 하나뿐이라 여기서 직접 처리한다.
-	// 순서는 ASuitInteraction::ApplySuit 의 Partner 지급과 같다 (스폰 -> 장착 -> 표시).
-	if (Partner && Snapshot.PartnerWeaponClass)
+	if (!Partner || (!Snapshot.PartnerPistolClass && !Snapshot.PartnerLaserClass && !Snapshot.PartnerWeaponClass))
 	{
-		if (AWeaponBase* PartnerWeapon = AWeaponBase::SpawnLoadoutWeapon(
-				GetWorld(), Snapshot.PartnerWeaponClass, Partner))
+		return;
+	}
+
+	// 이전 단일 무기 기록은 종류에 맞는 슬롯에 복원하고, 빠진 무기만 GameMode 설정으로 채운다.
+	UClass* LegacyClass = Snapshot.PartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PistolClass = Snapshot.PartnerPistolClass.Get();
+	UClass* LaserClass = Snapshot.PartnerLaserClass.Get();
+	if (!PistolClass)
+	{
+		PistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : RestorePartnerPistolClass.Get();
+	}
+	if (!LaserClass)
+	{
+		LaserClass = bLegacyLaser ? LegacyClass : RestorePartnerLaserClass.Get();
+	}
+
+	AWeaponBase* RestoredPistol = AWeaponBase::SpawnLoadoutWeapon(GetWorld(), PistolClass, Partner);
+	AWeaponBase* RestoredLaser = AWeaponBase::SpawnLoadoutWeapon(GetWorld(), LaserClass, Partner);
+	if (!Partner->EquipSuitWeapons(Cast<ARangedWeaponBase>(RestoredPistol), Cast<ALaserWeapon>(RestoredLaser)))
+	{
+		// 두 무기를 모두 장착할 수 있어야 한 번에 복원한다.
+		if (RestoredPistol)
 		{
-			Partner->EquipWeapon(PartnerWeapon);
-			PartnerWeapon->ShowEquippedPresentation();
+			RestoredPistol->Destroy();
 		}
-		else
+		if (RestoredLaser)
 		{
-			UE_LOG(LogTemp, Error,
-				TEXT("[RestorePairLoadout] Partner weapon spawn failed Class=%s"),
-				*GetNameSafe(Snapshot.PartnerWeaponClass.Get()));
+			RestoredLaser->Destroy();
 		}
+		UE_LOG(LogTemp, Error, TEXT("[RestorePairLoadout] Partner weapon restore failed Pistol=%s Laser=%s"),
+			*GetNameSafe(PistolClass), *GetNameSafe(LaserClass));
 	}
 }
 

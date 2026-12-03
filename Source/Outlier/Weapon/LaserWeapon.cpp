@@ -1,5 +1,6 @@
 #include "Weapon/LaserWeapon.h"
 
+#include "Drone/Partner/PartnerCharacter.h"
 #include "Enemy/EnemyBase.h"
 #include "Enemy/AutoTurret.h"
 #include "Outlier.h"
@@ -78,8 +79,26 @@ double ALaserWeapon::GetPresentationTime() const
 }
 
 bool ALaserWeapon::ResolveLaserMuzzle(FName PreferredSocket, USkeletalMeshComponent*& OutComponent,
-	FName& OutSocket, FTransform& OutTransform) const
+	FName& OutSocket, FTransform& OutTransform, bool bFirstPerson) const
 {
+	if (const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+	{
+		const ARangedWeaponBase* Pistol = Cast<ARangedWeaponBase>(Partner->GetCurrentWeapon());
+		if (!IsValid(Pistol) || !Pistol->IsEquipped() || Pistol->GetWeaponType() != EWeaponType::Pistol)
+		{
+			return false;
+		}
+		// 소유자 연출은 Pistol의 1인칭 총구, 관측자 연출과 서버 판정은 3인칭 총구를 쓴다.
+		OutComponent = bFirstPerson ? Pistol->GetFirstPersonWeaponMesh() : Pistol->GetThirdPersonWeaponMesh();
+		OutSocket = Pistol->GetMuzzleSocketName();
+		if (!IsValid(OutComponent) || !OutComponent->GetSkeletalMeshAsset() || !OutComponent->GetSocketByName(OutSocket))
+		{
+			return false;
+		}
+		OutTransform = OutComponent->GetSocketTransform(OutSocket, RTS_World);
+		return !OutTransform.ContainsNaN();
+	}
+
 	OutComponent = ThirdPersonWeaponMesh;
 	OutSocket = PreferredSocket;
 	if (const IWeaponMuzzleProvider* Provider = Cast<IWeaponMuzzleProvider>(WeaponOwner))
@@ -276,6 +295,13 @@ void ALaserWeapon::ApplyPresentation(const FLaserWeaponPresentation& State)
 	if (bNewPhase) ClearLocalEffects();
 	LocalPresentation = State;
 	bHasLocalPresentation = true;
+	if (bNewPhase)
+	{
+		if (APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+		{
+			Partner->RefreshWeaponPresentation();
+		}
+	}
 	if (State.Phase != ELaserWeaponPresentationPhase::Idle)
 	{
 		SetActorTickEnabled(true);
@@ -335,7 +361,22 @@ void ALaserWeapon::UpdateLocalPresentation()
 		USkeletalMeshComponent* MuzzleComponent = nullptr;
 		FName Socket;
 		FTransform Muzzle;
-		if (!ResolveLaserMuzzle(LocalPresentation.MuzzleSocket, MuzzleComponent, Socket, Muzzle)) return;
+		const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner);
+		if (!ResolveLaserMuzzle(LocalPresentation.MuzzleSocket, MuzzleComponent, Socket, Muzzle,
+			Partner && Partner->IsLocallyControlled()))
+		{
+			if (Partner)
+			{
+				ClearLocalEffects();
+			}
+			return;
+		}
+		// 복제나 빙의 변경으로 표시할 총구가 바뀌면 새 총구에 차징 연출을 붙인다.
+		if (Partner && IsValid(ChargeComponent)
+			&& (ChargeComponent->GetAttachParent() != MuzzleComponent || ChargeComponent->GetAttachSocketName() != Socket))
+		{
+			ClearLocalEffects();
+		}
 		const UTrailEffectDefinition* Charge = Feedback->ChargeEffect;
 		bool bSpawnedChargeEffect = false;
 		if (!IsValid(ChargeComponent) && Charge)

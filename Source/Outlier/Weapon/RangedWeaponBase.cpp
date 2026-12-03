@@ -648,6 +648,15 @@ bool ARangedWeaponBase::ResolveShotTransform(FName FiredMuzzleSocketName, FTrans
 		OutTransform = Shooter->GetWallShotViewTransform();
 		return !OutTransform.ContainsNaN() && OutTransform.GetRotation().IsNormalized();
 	}
+	if (const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+	{
+		const FName Socket = Partner->GetWeaponMuzzleSocketName(false);
+		if (ThirdPersonWeaponMesh && ThirdPersonWeaponMesh->DoesSocketExist(Socket))
+		{
+			OutTransform = ThirdPersonWeaponMesh->GetSocketTransform(Socket, RTS_World);
+			return !OutTransform.ContainsNaN();
+		}
+	}
 	FVector ViewLocation;
 	FRotator ViewRotation;
 	WeaponOwner->GetController()->GetPlayerViewPoint(ViewLocation, ViewRotation);
@@ -1821,6 +1830,11 @@ void ARangedWeaponBase::ShowEquippedPresentation()
 
 	// Attach Notify 는 모든 머신에서 돌므로, 장착 시점의 과충전 동기화도 여기서 한 번에 처리한다.
 	RefreshOverchargeEmissiveFromOwner();
+	// 무기 장착 상태와 Partner 슬롯은 서로 다른 액터 채널에서 도착할 수 있다.
+	if (APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+	{
+		Partner->RefreshWeaponPresentation();
+	}
 }
 
 void ARangedWeaponBase::RefreshShadowWeaponPresentation()

@@ -15,6 +15,7 @@
 #include "PostProcess/OutlierReadabilityTarget.h"
 #include "Enemy/OutlierSightBoneCache.h"
 #include "Enemy/OutlierBoneSight.h"
+#include "PartnerCrosshairStateSource.h"
 #include "PartnerCharacter.generated.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPartnerInputDebug, Log, All);
@@ -88,11 +89,13 @@ class UEnhancedInputLocalPlayerSubsystem;
 class UEnhancedInputUserSettings;
 
 class USceneComponent;
+class ALaserWeapon;
+class ARangedWeaponBase;
 struct FGameplayEffectSpec;
 struct FActiveGameplayEffectHandle;
 struct FOnAttributeChangeData;
 UCLASS()
-class OUTLIER_API APartnerCharacter : public AFirstPersonCharacter, public IWeaponMuzzleProvider, public IWeaponDamageModifierProvider, public IAbilitySystemInterface, public IOutlierDamageReceiver, public IMeleeTargetInterface, public IJumperAffectableInterface, public IOutlierReadabilityTarget, public IAISightTargetInterface
+class OUTLIER_API APartnerCharacter : public AFirstPersonCharacter, public IWeaponMuzzleProvider, public IWeaponDamageModifierProvider, public IAbilitySystemInterface, public IOutlierDamageReceiver, public IMeleeTargetInterface, public IJumperAffectableInterface, public IOutlierReadabilityTarget, public IAISightTargetInterface, public IPartnerCrosshairStateSource
 {
 	GENERATED_BODY()
 
@@ -191,7 +194,7 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Attachment")
 	FName ThirdPersonWeaponAttachSocketName = TEXT("ThirdPerson");
 
-	// Partner 무기는 본체 메시와 일체형이므로 Weapon Actor 대신 이 소켓에서 총구 연출을 시작한다.
+	// 권총은 장착 무기 메시를 우선 사용하고, 소켓이 없으면 Partner 본체 메시에서 같은 이름을 찾는다.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Presentation")
 	FName FirstPersonWeaponMuzzleSocketName = TEXT("Muzzle");
 
@@ -499,6 +502,17 @@ protected:
 	// 실제 권한 처리와 무기 호출은 CombatComponent의 공개 공격 API에 위임한다.
 	virtual void TryStartAttack() override;
 	virtual void TryStopAttack() override;
+	void HandleAttackInputCanceled();
+	void HandleLaserAttackStarted();
+	void HandleLaserAttackReleased();
+	void HandleLaserAttackCanceled();
+
+	UPROPERTY(ReplicatedUsing = OnRep_LaserWeapon)
+	TObjectPtr<ALaserWeapon> LaserWeapon;
+
+	UFUNCTION()
+	void OnRep_LaserWeapon();
+	void SetLaserWeapon(ALaserWeapon* Weapon);
 
 
 	void AreaOfEffect();
@@ -528,6 +542,7 @@ protected:
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> AccelerateInputSubsystem;
 	TArray<FKey> AccelerateInputKeys;
 	TArray<FKey> AttackInputKeys;
+	TArray<FKey> LaserAttackInputKeys;
 	EOutlierSprintInputMode AccelerateInputMode = EOutlierSprintInputMode::Toggle;
 	bool bAccelerateInputHeld = false;
 	// 실행 중인 가속과 분리해 재부팅 중에도 Hold/Toggle의 최신 의도를 보존한다.
@@ -594,7 +609,9 @@ protected:
 	void BindGasCombatObservers();
 	void UnbindGasCombatObservers();
 	void HandleStunMultiplierChanged(const FOnAttributeChangeData& ChangeData);
+	void HandleAttackStunnedTagChanged(const FGameplayTag Tag, int32 NewCount);
 	FDelegateHandle StunMultiplierChangedHandle;
+	FDelegateHandle AttackStunnedTagChangedHandle;
 	FWeaponDamageModifiers CachedWeaponDamageModifiers;
 
 	void BindGasMobilityObservers();
@@ -735,6 +752,15 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Partner|Combat")
 	void StopWeaponAttack();
+
+	virtual void EquipWeapon(AWeaponBase* Weapon) override;
+	bool EquipSuitWeapons(ARangedWeaponBase* Pistol, ALaserWeapon* Laser);
+#if WITH_EDITOR
+	void RemoveEditorSuitWeapon(AWeaponBase* Weapon);
+#endif
+	ALaserWeapon* GetLaserWeapon() const;
+	virtual FPartnerCrosshairState GetPartnerCrosshairState() const override;
+	void RefreshWeaponPresentation();
 
 	UFUNCTION(BlueprintPure, Category = "Upgrade")
 	UOutlierUpgradeComponent* GetUpgradeComponent() const { return UpgradeComponent; }

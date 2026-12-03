@@ -70,7 +70,7 @@ private:
 	friend class FOutlierLaserWeaponPresentationTest;
 	bool CanPresentLaser() const;
 	bool ResolveLaserMuzzle(FName PreferredSocket, USkeletalMeshComponent*& OutComponent,
-		FName& OutSocket, FTransform& OutTransform) const;
+		FName& OutSocket, FTransform& OutTransform, bool bFirstPerson = false) const;
 	double GetPresentationTime() const;
 	void ApplyPresentation(const FLaserWeaponPresentation& State);
 	void UpdateLocalPresentation();

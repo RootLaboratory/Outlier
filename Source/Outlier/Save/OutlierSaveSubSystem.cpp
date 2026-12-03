@@ -160,9 +160,13 @@ bool UOutlierSaveSubSystem::ConfigureNewSave(
 
 bool UOutlierSaveSubSystem::ValidateResumeKey(
 	const FGuid& OwnerId, const FGuid& SaveId,
-	const FGuid& ResumeKey, FString& OutKeyVerifier) const
+	const FGuid& ResumeKey, FString& OutKeyVerifier, FGameplayTag* OutRoomTag) const
 {
 	OutKeyVerifier.Reset();
+	if (OutRoomTag)
+	{
+		*OutRoomTag = FGameplayTag();
+	}
 	const FString Verifier = MakeKeyVerifier(ResumeKey);
 	if (!OwnerId.IsValid() || !SaveId.IsValid() || Verifier.IsEmpty())
 	{
@@ -180,6 +184,10 @@ bool UOutlierSaveSubSystem::ValidateResumeKey(
 		return false;
 	}
 	OutKeyVerifier = Verifier;
+	if (OutRoomTag)
+	{
+		*OutRoomTag = File.Snapshot.RoomTag;
+	}
 	return true;
 }
 
