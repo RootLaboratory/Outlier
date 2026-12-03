@@ -114,6 +114,8 @@ void UPartnerHackComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		if (GetOwner() && GetOwner()->HasAuthority()) HandleHackTargetUnavailable(ActiveHackableComponent);
 		else AbortLocalHackForInvalidTarget();
 	}
+	if (ServerPreviewRequest) FlushServerMiniGamePreview();
+	if (LocalPreviewRequest) CaptureMiniGamePreview();
 
 	if (GetOwner() && GetOwner()->HasAuthority() && ServerHoldId != 0
 		&& (!bHackCandidateSearchActive || !PartnerCharacter || !PartnerCharacter->CanAcceptInput()
@@ -207,13 +209,10 @@ void UPartnerHackComponent::TryHack_Implementation()
 		}
 	}
 
-	//MiniGame;
-	if (ActiveHackableComponent || HackMiniGameWidget)
+	// R can close candidate search. A committed mini-game ends through its own result or gameplay cleanup.
+	if (ActiveHackableComponent || HackMiniGameWidget || bHackCompletionPending)
 	{
-		// 취소 결과를 서버 대상에 먼저 반영한다. Listen Server에서는 Client RPC가 같은 인스턴스의
-		// ActiveHackableComponent를 즉시 지울 수 있으므로 UI를 먼저 닫으면 완료 처리가 유실된다.
-		CancelActiveHack();
-		return ;
+		return;
 	}
 
 	if (bHackCandidateSearchActive) 
@@ -316,7 +315,7 @@ void UPartnerHackComponent::ClientStopCandidateSearch_Implementation()
 
 void UPartnerHackComponent::ClientStartHackMiniGame_Implementation(AActor* TargetActor, UHackableComponent* HackableComponent,
 	float ClickSuccessRangeMultiplier, float SpinningGapMultiplier, uint32 RequestId,
-	int32 GameplayGeneration, int32 LeaseSerial)
+	int32 GameplayGeneration, int32 LeaseSerial, bool bSharePreview)
 {
 	if (!PartnerCharacter || !PartnerCharacter->IsLocallyControlled())
 	{
@@ -333,6 +332,9 @@ void UPartnerHackComponent::ClientStartHackMiniGame_Implementation(AActor* Targe
 	ActiveHackGeneration = GameplayGeneration;
 	ActiveHackLease = LeaseSerial;
 	ActiveHackRequestId = RequestId;
+	const uint32 PreviewRequest = bSharePreview ? RequestId : 0;
+	if (LocalPreviewRequest != PreviewRequest) StopLocalMiniGamePreview();
+	LocalPreviewRequest = PreviewRequest;
 	StartHackMiniGame(TargetActor, HackableComponent, ClickSuccessRangeMultiplier, SpinningGapMultiplier);
 
 	ClearHackCandidates();
@@ -405,6 +407,7 @@ void UPartnerHackComponent::CompleteActiveHack(
 		OnHackFinished.Broadcast(EHackResult::Cancelled, EPartnerHackTargetType::Other);
 		return;
 	}
+	StopServerMiniGamePreview();
 
 	if (!IsValid(ActiveHackableComponent)
 		|| !IsValid(ActiveHackableComponent->GetOwner())
@@ -1152,7 +1155,7 @@ void UPartnerHackComponent::ServerTryStartHack_Implementation(AActor* TargetActo
 	// 시작 시 서버에서 고정한 배율을 전달한다. 클라이언트 Config/태그 복제 순서에 의존하지 않는다.
 	ClientStartHackMiniGame(TargetActor, HackableComponent,
 		ResolveMiniGameSuccessRangeMultiplier(false), ResolveMiniGameSuccessRangeMultiplier(true), Context.RequestId,
-		ActiveHackGeneration, ActiveHackLease);
+		ActiveHackGeneration, ActiveHackLease, StartServerMiniGamePreview());
 
 	if (bDebugHack)
 	{
@@ -1527,7 +1530,7 @@ bool UPartnerHackComponent::EnsureHackMiniGameWidget(AActor* TargetActor, UHacka
 
 void UPartnerHackComponent::DestroyHackMiniGameWidget()
 {
-
+	StopLocalMiniGamePreview();
 	if (!HackMiniGameWidget)
 	{
 		if (ULocalPlayerUILayerSubsystem* LayerSubsystem = GetUILayerSubsystem())
@@ -1652,32 +1655,6 @@ void UPartnerHackComponent::DeactivateUnselectedCandidates(UHackableComponent* S
 	}
 }
 
-void UPartnerHackComponent::CancelActiveHack()
-{
-	ResetLocalHackHoldProgress();
-	const uint32 RequestId = ActiveHackRequestId;
-	UHackableComponent* CancelledHackableComponent = ActiveHackableComponent;
-
-	if (HackMiniGameWidget)
-	{
-		HackMiniGameWidget->CancelHacking();
-	}
-
-	// 위젯 취소가 완료 알림을 동기 호출한다. 그 안에서 시작한 새 요청은 취소하지 않는다.
-	if (!ActiveHackableComponent || ActiveHackableComponent != CancelledHackableComponent
-		|| ActiveHackRequestId != RequestId)
-	{
-		return;
-	}
-
-	FHackResultContext ResultContext;
-	ResultContext.RequestId = ActiveHackRequestId;
-	ResultContext.TargetActor = ActiveHackableComponent->GetOwner();
-	ResultContext.InstigatorActor = PartnerCharacter;
-	ResultContext.Result = EHackResult::Cancelled;
-	ServerCompleteHack(ResultContext);
-}
-
 void UPartnerHackComponent::SetActiveHackableComponent(UHackableComponent* HackableComponent)
 {
 	if (ActiveHackableComponent == HackableComponent)
@@ -1708,6 +1685,7 @@ void UPartnerHackComponent::SetActiveHackableComponent(UHackableComponent* Hacka
 
 void UPartnerHackComponent::ClearActiveHackableComponent()
 {
+	StopServerMiniGamePreview();
 	if (ActiveHackableComponent)
 	{
 		ActiveHackableComponent->OnHackTargetInvalidated.RemoveAll(this);

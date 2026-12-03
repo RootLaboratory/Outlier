@@ -1180,7 +1180,7 @@ void APartnerCharacter::TryHacking()
 		}
 		if (RuntimeHackComponent->IsHackInteractionActive())
 		{
-			RuntimeHackComponent->TryHack();
+			if (RuntimeHackComponent->IsHackCandidateSearchActive()) RuntimeHackComponent->TryHack();
 			return;
 		}
 	}

@@ -75,6 +75,7 @@ void AShooterPlayerController::BeginPlay()
 
 void AShooterPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClearPartnerHackPreview();
 	UnbindSuitPlayerStateDelegates();
 	UnbindShooterCharacterDelegates();
 	CleanupPossessedShooterWeapons();
@@ -90,6 +91,12 @@ void AShooterPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void AShooterPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+	if (PartnerHackPreviewRequest) UpdatePartnerHackPreview();
 }
 
 void AShooterPlayerController::OnRep_PlayerState()

@@ -44,6 +44,10 @@ public class Outlier : ModuleRules
 
         PrivateDependencyModuleNames.AddRange(new string[]
         {
+            "ImageCore",
+            "ImageWrapper",
+            "RenderCore",
+            "RHI",
             "SlateCore",
             "RDG"
         });

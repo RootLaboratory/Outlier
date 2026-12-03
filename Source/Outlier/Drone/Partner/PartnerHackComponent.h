@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "HackType.h"
 #include "Interface/ActorBasedWidgetInterface.h"
+#include "UI/HackMiniGamePreviewWidget.h"
 #include "UI/UILayerTypes.h"
 #include "PartnerHackComponent.generated.h"
 
@@ -19,6 +20,10 @@ class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UMeshComponent;
 class UPrimitiveComponent;
+class UTextureRenderTarget2D;
+class AShooterPlayerController;
+class FWidgetRenderer;
+struct FHackMiniGamePreviewReadback;
 
 enum class EPartnerHackTargetType : uint8
 {
@@ -113,6 +118,12 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Hack|UI")
 	TSubclassOf<UHackMiniGameWidget> HackMiniGameWidgetClass;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Hack|MiniGame|Preview")
+	TSubclassOf<UHackMiniGamePreviewWidget> HackMiniGamePreviewWidgetClass;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Hack|MiniGame|Preview", meta = (Units = "cm"))
+	float HackMiniGamePreviewHeight = 110.0f;
+
 	UFUNCTION(Server, Reliable)
 	void TryHack();
 
@@ -131,7 +142,7 @@ public:
 	UFUNCTION(Client, Reliable)
 	void ClientStartHackMiniGame(AActor* TargetActor, UHackableComponent* HackableComponent,
 		float ClickSuccessRangeMultiplier = 1.0f, float SpinningGapMultiplier = 1.0f, uint32 RequestId = 0,
-		int32 GameplayGeneration = 0, int32 LeaseSerial = 0);
+		int32 GameplayGeneration = 0, int32 LeaseSerial = 0, bool bSharePreview = false);
 
 	UFUNCTION(Client, Reliable)
 	void ClientStopHackMiniGame();
@@ -199,6 +210,46 @@ protected:
 
 
 private:
+	UFUNCTION(Server, Unreliable)
+	void ServerRelayHackMiniGamePreview(uint32 RequestId, const FHackMiniGamePreviewChunk& Chunk);
+	UFUNCTION(Server, Reliable)
+	void ServerRelayFirstHackMiniGamePreviewFrame(uint32 RequestId, const TArray<uint8>& Frame);
+	UFUNCTION(Server, Reliable)
+	void ServerStopHackMiniGamePreview(uint32 RequestId);
+
+	AShooterPlayerController* ResolveMiniGamePreviewShooter() const;
+	AShooterPlayerController* ResolveActiveMiniGamePreviewShooter(uint32 RequestId);
+	bool StartServerMiniGamePreview();
+	void StopServerMiniGamePreview();
+	void FlushServerMiniGamePreview();
+	void CaptureMiniGamePreview();
+	void FlushLocalMiniGamePreview();
+	void StopLocalMiniGamePreview();
+
+	TWeakObjectPtr<AShooterPlayerController> PreviewShooter;
+	uint32 ServerPreviewRequest = 0;
+	uint32 ServerPreviewSequence = 0;
+	uint32 ServerPreviewChunks = 0;
+	uint8 ServerPreviewChunkCount = 0;
+	double LastServerPreviewFrameTime = 0.0;
+	bool bServerPreviewRelayedFirstFrame = false;
+	TArray<FHackMiniGamePreviewChunk> ServerPreviewReceivingFrame;
+	TArray<FHackMiniGamePreviewChunk> ServerPreviewSendingFrame;
+	TArray<FHackMiniGamePreviewChunk> ServerPreviewNextFrame;
+	int32 ServerPreviewSendIndex = 0;
+	uint32 LocalPreviewRequest = 0;
+	uint32 LocalPreviewSequence = 0;
+	TArray64<uint8> LocalPreviewSendingFrame;
+	int32 LocalPreviewSendIndex = 0;
+	double NextPreviewCaptureTime = 0.0;
+	FWidgetRenderer* MiniGamePreviewRenderer = nullptr;
+	TSharedPtr<FHackMiniGamePreviewReadback, ESPMode::ThreadSafe> MiniGamePreviewReadback;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureRenderTarget2D> MiniGamePreviewCaptureTarget;
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureRenderTarget2D> MiniGamePreviewSourceTarget;
+
 #if WITH_DEV_AUTOMATION_TESTS
 	// 네트워크 검증은 실제 검색·RPC 결과를 관측한다. 테스트를 위한 판정 우회 API는 노출하지 않는다.
 	friend class AHackTargetPointNetworkProbe;
@@ -290,7 +341,6 @@ private:
 	void AddHackCandidate(AActor* Actor, UHackableComponent* HackableComponent, const FVector2D& ScreenLocation);
 	void RemoveHackCandidateAt(int32 Index);
 	void DeactivateUnselectedCandidates(UHackableComponent* SelectedComponent);
-	void CancelActiveHack();
 	void CompleteActiveHack(const FHackResultContext& ResultContext, bool bNotifyClient);
 	void FinishDeferredHack(const FHackResultContext& ResultContext, bool bNotifyClient);
 	void SetActiveHackableComponent(UHackableComponent* HackableComponent);

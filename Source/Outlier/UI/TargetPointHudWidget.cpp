@@ -95,7 +95,7 @@ void FTargetPointHudSettings::CalculateLayout(FVector2D ScreenPoint, FVector2D V
 {
 	FVector2D PivotOffset;
 	const FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
-	OutPosition = ClampAnchor(ScreenPoint, Bounds) - PivotOffset;
+	OutPosition = (bClampToViewportEdges ? ClampAnchor(ScreenPoint, Bounds) : ScreenPoint) - PivotOffset;
 }
 
 bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D ScreenPoint,
@@ -113,7 +113,7 @@ bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D Scre
 
 	FVector2D PivotOffset;
 	const FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
-	if (bProjected && ScreenPoint == ClampAnchor(ScreenPoint, Bounds))
+	if (bProjected && (!bClampToViewportEdges || ScreenPoint == ClampAnchor(ScreenPoint, Bounds)))
 	{
 		OutPosition = ScreenPoint - PivotOffset;
 		return true;
