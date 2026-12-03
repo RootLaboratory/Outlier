@@ -1699,7 +1699,7 @@ AActor* AFirstPersonCharacter::FindInteractTargetByTrace(FVector* OutNodeAimDire
 	return Node ? Node : FindLegacyInteractTargetByTrace();
 }
 
-AActor* AFirstPersonCharacter::FindLegacyInteractTargetByTrace() const
+AActor* AFirstPersonCharacter::FindLegacyInteractTargetByTrace(const AActor* ValidateAimAssistTarget) const
 {
 	if (!GetWorld() || !GetController())
 	{
@@ -1846,40 +1846,177 @@ AActor* AFirstPersonCharacter::FindLegacyInteractTargetByTrace() const
 		}
 	}
 
-	if (!bHit)
+	// 정확히 맞힌 대상이 있으면 보정 없이 그대로 사용한다.
+	if (bHit && IsValidLegacyInteractTarget(Hit.GetActor(), Hit.GetComponent()))
+	{
+		return Hit.GetActor();
+	}
+
+	if (!bEnableInteractAimAssist)
 	{
 		return nullptr;
 	}
 
-	AActor* HitActor = Hit.GetActor();
-	// 노드가 큰 탐지 콜리전에 맞았다는 이유만으로 몸체 판정을 우회할 수 없다.
-	if (Cast<AInteractionNode>(HitActor))
+	const FVector CameraForward = CameraRotation.Vector();
+	if (ValidateAimAssistTarget)
+	{
+		// 서버 재검증: 서버에는 1차 판정 캐시가 없으므로 요청된 대상 하나만 같은 규칙으로 검사한다.
+		const double ServerMaxRayDistance = FMath::Max(InteractAimAssistDistance, 0.0f)
+			+ FMath::Max(InteractAimAssistServerDistanceTolerance, 0.0f);
+		double RayDistance = 0.0;
+		AActor* Candidate = const_cast<AActor*>(ValidateAimAssistTarget);
+		return EvaluateInteractAimAssistCandidate(
+			Candidate, CameraLocation, CameraForward, ServerMaxRayDistance, RayDistance)
+			? Candidate : nullptr;
+	}
+
+	if (!IsLocallyControlled())
 	{
 		return nullptr;
 	}
-	IInteractableInterface* Interactable = Cast<IInteractableInterface>(HitActor);
+
+	// 1차 판정(Sphere)에서 캐싱해 둔 후보 중 조준선에 가장 가까운(수직 거리가 가장 짧은) 대상을 고른다.
+	const double MaxRayDistance = FMath::Max(InteractAimAssistDistance, 0.0f);
+	AActor* BestTarget = nullptr;
+	double BestRayDistance = TNumericLimits<double>::Max();
+	for (AActor* Candidate : NearbyInteractables)
+	{
+		double RayDistance = 0.0;
+		if (EvaluateInteractAimAssistCandidate(
+				Candidate, CameraLocation, CameraForward, MaxRayDistance, RayDistance)
+			&& (!BestTarget || RayDistance < BestRayDistance
+				|| (RayDistance == BestRayDistance
+					&& Candidate->GetPathName().Compare(BestTarget->GetPathName()) < 0)))
+		{
+			BestTarget = Candidate;
+			BestRayDistance = RayDistance;
+		}
+	}
+
+	return BestTarget;
+}
+
+bool AFirstPersonCharacter::IsValidLegacyInteractTarget(
+	AActor* TargetActor, const UPrimitiveComponent* TargetComponent) const
+{
+	// 노드가 큰 탐지 콜리전에 맞았다는 이유만으로 몸체 판정을 우회할 수 없다.
+	if (!IsValid(TargetActor) || Cast<AInteractionNode>(TargetActor))
+	{
+		return false;
+	}
+	IInteractableInterface* Interactable = Cast<IInteractableInterface>(TargetActor);
 	if (!Interactable)
 	{
-		return nullptr;
+		return false;
 	}
 
-	UInteractableComponent* InteractableComponent =
-		Interactable->GetInteractableComponent();
-
+	UInteractableComponent* InteractableComponent = Interactable->GetInteractableComponent();
 	if (!InteractableComponent ||
 		!InteractableComponent->CanInteract(GetOwnedGameplayTagsForQuery()))
 	{
-		return nullptr;
+		return false;
 	}
 
 	// 클라이언트 선택과 서버 실행 재검증 모두 동일한 시야 차단 규칙을 사용한다.
-	if (!HasInteractionLineOfSight(HitActor, Hit.GetComponent()))
+	return HasInteractionLineOfSight(TargetActor, TargetComponent);
+}
+
+bool AFirstPersonCharacter::EvaluateInteractAimAssistCandidate(AActor* Candidate, const FVector& CameraLocation,
+	const FVector& CameraForward, double MaxRayDistance, double& OutDistance) const
+{
+	if (!IsValid(Candidate) || Candidate->IsA<AInteractionNode>())
 	{
-		return nullptr;
+		return false;
 	}
 
-	return HitActor;
+	const float MaxRange = FMath::Max(InteractionAvailableRange, 0.0f);
+	bool bFound = false;
+	double BestRayDistance = TNumericLimits<double>::Max();
+	double BestDistance = 0.0;
+	FVector BestTargetPoint = FVector::ZeroVector;
+	const UPrimitiveComponent* BestComponent = nullptr;
+
+	// 피벗이 바닥에 있는 대상도 있으므로 Trace 채널에 반응하는 실제 충돌 컴포넌트에서 조준선에 가장 가까운 점을 쓴다.
+	TInlineComponentArray<UPrimitiveComponent*> Primitives(Candidate);
+	for (const UPrimitiveComponent* Primitive : Primitives)
+	{
+		if (!IsValid(Primitive) || !Primitive->IsCollisionEnabled()
+			|| Primitive->GetCollisionResponseToChannel(InteractionTraceChannel) == ECR_Ignore)
+		{
+			continue;
+		}
+
+		const FVector Origin = Primitive->Bounds.Origin;
+		const double AlongRay = FMath::Max(FVector::DotProduct(Origin - CameraLocation, CameraForward), 0.0);
+		const FVector RayPoint = CameraLocation + CameraForward * AlongRay;
+		FVector TargetPoint;
+		if (Primitive->GetClosestPointOnCollision(RayPoint, TargetPoint) < 0.0f)
+		{
+			TargetPoint = Origin;
+		}
+
+		const FVector ToTarget = TargetPoint - CameraLocation;
+		const double Distance = ToTarget.Size();
+		// 레이 방향 성분이 음수면 카메라 뒤쪽 대상이다. 카메라가 충돌체 내부/표면에 있으면 정면으로 간주한다.
+		const double Along = FVector::DotProduct(ToTarget, CameraForward);
+		if (Along <= 0.0 && Distance > UE_KINDA_SMALL_NUMBER)
+		{
+			continue;
+		}
+		if (Distance > MaxRange)
+		{
+			continue;
+		}
+		// 조준선(레이)에서 대상 점까지의 수직 거리.
+		const double RayDistance = (ToTarget - CameraForward * FMath::Max(Along, 0.0)).Size();
+		if (RayDistance > MaxRayDistance)
+		{
+			continue;
+		}
+		if (!bFound || RayDistance < BestRayDistance)
+		{
+			bFound = true;
+			BestRayDistance = RayDistance;
+			BestDistance = Distance;
+			BestTargetPoint = TargetPoint;
+			BestComponent = Primitive;
+		}
+	}
+
+	if (!bFound)
+	{
+		return false;
+	}
+
+	// 카메라에서 후보의 가장 가까운 점을 향해 직접 쏴서 사이에 막는 물체가 있는지 본다.
+	// 조준 레이의 hit 거리와 비교하면 비스듬한 벽에 붙은 대상을 가려진 것으로 오판한다.
+	// 벽에 붙은 대상의 뒤쪽 벽에 닿지 않도록 대상 표면보다 Tolerance만큼 앞에서 멈춘다.
+	const double OcclusionTolerance = FMath::Max(InteractAimAssistOcclusionTolerance, 0.0f);
+	if (BestDistance > OcclusionTolerance)
+	{
+		const FVector ToPoint = BestTargetPoint - CameraLocation;
+		const FVector OcclusionEnd = CameraLocation + ToPoint * ((BestDistance - OcclusionTolerance) / BestDistance);
+		FCollisionQueryParams OcclusionParams(SCENE_QUERY_STAT(InteractAimAssistOcclusion), false, this);
+		OcclusionParams.AddIgnoredActor(this);
+		OcclusionParams.AddIgnoredActor(CurrentWeapon);
+		OcclusionParams.AddIgnoredActor(Candidate);
+		FHitResult OcclusionHit;
+		if (GetWorld()->LineTraceSingleByChannel(
+			OcclusionHit, CameraLocation, OcclusionEnd, InteractionTraceChannel, OcclusionParams))
+		{
+			return false;
+		}
+	}
+
+	if (!IsValidLegacyInteractTarget(Candidate, BestComponent))
+	{
+		return false;
+	}
+
+	OutDistance = BestRayDistance;
+	return true;
 }
+
 bool AFirstPersonCharacter::IsInteractTargetByTrace(AActor* TargetActor) const
 {
 	if (!TargetActor)
@@ -1887,7 +2024,18 @@ bool AFirstPersonCharacter::IsInteractTargetByTrace(AActor* TargetActor) const
 		return false;
 	}
 
-	return FindInteractTargetByTrace() == TargetActor;
+	const AActor* FoundTarget = FindInteractTargetByTrace();
+	if (FoundTarget == TargetActor)
+	{
+		return true;
+	}
+	// 다른 대상을 정확히/우선 선택했거나 노드 요청이면 보정으로 덮어쓰지 않는다.
+	if (FoundTarget || !bEnableInteractAimAssist || Cast<AInteractionNode>(TargetActor))
+	{
+		return false;
+	}
+
+	return FindLegacyInteractTargetByTrace(TargetActor) == TargetActor;
 }
 
 /*
