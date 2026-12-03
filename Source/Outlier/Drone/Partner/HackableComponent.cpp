@@ -5,7 +5,11 @@
 #include "Drone/Partner/HackGameplayTags.h"
 #include "Save/OutlierSaveSubSystem.h"
 #include "Components/SceneComponent.h"
+#include "Enemy/AutoTurret.h"
 #include "Enemy/EnemyBase.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "UI/HackEffectMarkerWidget.h"
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #include "UObject/UnrealType.h"
@@ -14,7 +18,10 @@
 
 UHackableComponent::UHackableComponent()
 {
-	PrimaryComponentTick.bCanEverTick = false;
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.bStartWithTickEnabled = false;
+	PrimaryComponentTick.bAllowTickOnDedicatedServer = false;
+	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
 	bWantsInitializeComponent = true;
 	SetIsReplicatedByDefault(true);
 }
@@ -34,10 +41,9 @@ bool UHackableComponent::HasHackTargetPointReference() const
 		|| !HackTargetPointReference.OtherActor.IsExplicitlyNull();
 }
 
-USceneComponent* UHackableComponent::ResolveHackTargetPoint() const
+USceneComponent* UHackableComponent::ResolveTargetPoint(const FComponentReference& Reference) const
 {
 	const AActor* Owner = GetOwner();
-	const FComponentReference& Reference = HackTargetPointReference;
 	// 빈 참조는 엔진에서 Root로 해석되므로 직접 제외한다. 다른 Actor만 지정한 참조도 허용하지 않는다.
 	const bool bHasComponentSelection = !Reference.ComponentProperty.IsNone()
 		|| !Reference.PathToComponent.IsEmpty()
@@ -58,7 +64,7 @@ USceneComponent* UHackableComponent::ResolveHackTargetPoint() const
 
 void UHackableComponent::RefreshHackTargetPoint()
 {
-	CachedHackTargetPoint = ResolveHackTargetPoint();
+	CachedHackTargetPoint = ResolveTargetPoint(HackTargetPointReference);
 }
 
 bool UHackableComponent::TryGetHackTargetLocation(FVector& OutLocation) const
@@ -89,6 +95,7 @@ void UHackableComponent::InitializeComponent()
 
 void UHackableComponent::OnUnregister()
 {
+	ClearHackEffectMarker();
 	CachedHackTargetPoint.Reset();
 	Super::OnUnregister();
 }
@@ -122,6 +129,7 @@ void UHackableComponent::BeginPlay()
 
 void UHackableComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClearHackEffectMarker();
 	if (bProgressIdRegistered)
 	{
 		if (UOutlierSaveSubSystem* SaveSubsystem = GetWorld() && GetWorld()->GetGameInstance()
@@ -141,6 +149,82 @@ void UHackableComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	CachedHackTargetPoint.Reset();
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void UHackableComponent::ShowHackEffectMarker()
+{
+	if (HackEffectMarkerWidgetClass && GetNetMode() != NM_DedicatedServer)
+	{
+		CachedHackEffectMarkerPoint = ResolveTargetPoint(HackEffectMarkerPointReference);
+		SetComponentTickEnabled(true);
+	}
+}
+
+void UHackableComponent::ClearHackEffectMarker()
+{
+	SetComponentTickEnabled(false);
+	CachedHackEffectMarkerPoint.Reset();
+	for (const auto& Entry : HackEffectMarkerViews)
+	{
+		Entry.Value.Layer->Release();
+	}
+	HackEffectMarkerViews.Reset();
+}
+
+void UHackableComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	const AEnemyBase* Enemy = Cast<AEnemyBase>(GetOwner());
+	if (!Enemy || Enemy->IsDead() || !Enemy->IsHackEffectActive() || Enemy->GetHackEffectRemainingTime() <= 0.0f)
+	{
+		ClearHackEffectMarker();
+		return;
+	}
+
+	const AAutoTurret* Turret = Cast<AAutoTurret>(Enemy);
+	const bool bShow = !Enemy->IsHidden()
+		&& (!Enemy->IsPoolManaged() || Enemy->GetEnemyPoolState() == EEnemyPoolState::CombatActive)
+		&& (!Turret || Turret->GetTurretLifecycleState() == EAutoTurretLifecycleState::Active);
+	for (auto It = HackEffectMarkerViews.CreateIterator(); It; ++It)
+	{
+		APlayerController* Controller = It.Key().Get();
+		if (!IsValid(Controller) || !Controller->GetLocalPlayer())
+		{
+			It.Value().Layer->Release();
+			It.RemoveCurrent();
+		}
+	}
+
+	const USceneComponent* MarkerPoint = CachedHackEffectMarkerPoint.Get();
+	const FVector AnchorLocation = MarkerPoint && MarkerPoint->IsRegistered()
+		? MarkerPoint->GetComponentLocation() : IHackableInterface::ResolveHackTargetLocation(Enemy);
+	const FVector WorldPoint = AnchorLocation
+		+ Enemy->GetActorTransform().TransformVectorNoScale(HackEffectMarkerOffset);
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* Controller = It->Get();
+		if (!IsValid(Controller) || !Controller->IsLocalController() || !Controller->GetLocalPlayer())
+		{
+			continue;
+		}
+		FHackEffectMarkerView* View = HackEffectMarkerViews.Find(Controller);
+		if (!View && bShow)
+		{
+			UHackEffectMarkerWidget* Marker = CreateWidget<UHackEffectMarkerWidget>(Controller, HackEffectMarkerWidgetClass);
+			if (Marker)
+			{
+				if (UTargetPointHudWidget* Layer = UTargetPointHudWidget::CreateForPlayer(Controller, this))
+				{
+					Layer->AddContent(Marker);
+					View = &HackEffectMarkerViews.Add(Controller, {Layer, Marker});
+				}
+			}
+		}
+		if (View)
+		{
+			View->Layer->UpdateContent(View->Marker.Get(), bShow, WorldPoint, View->Marker->GetFallbackSize());
+		}
+	}
 }
 
 #if WITH_EDITOR
@@ -173,7 +257,7 @@ EDataValidationResult UHackableComponent::IsDataValid(FDataValidationContext& Co
 	{
 		return Parent;
 	}
-	if (!ResolveHackTargetPoint())
+	if (!ResolveTargetPoint(HackTargetPointReference))
 	{
 		Context.AddError(FText::FromString(FString::Printf(
 			TEXT("%s: HackTargetPointReference는 같은 Actor의 서버에 존재하는 SceneComponent여야 합니다. 누락·파괴·EditorOnly 참조를 확인하세요."),

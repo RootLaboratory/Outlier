@@ -8,7 +8,22 @@
 #include "HackableComponent.generated.h"
 
 class UHackableComponent;
+class APlayerController;
+class UHackEffectMarkerWidget;
 class USceneComponent;
+class UTargetPointHudWidget;
+
+USTRUCT()
+struct FHackEffectMarkerView
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTargetPointHudWidget> Layer;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UHackEffectMarkerWidget> Marker;
+};
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHackTargetUnavailable, UHackableComponent*);
 
@@ -51,6 +66,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hack|Effect", meta = (Categories = "Hack.Effect"))
 	FGameplayTagContainer FailEffectTags;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hack|Effect|HUD")
+	TSubclassOf<UHackEffectMarkerWidget> HackEffectMarkerWidgetClass;
+
+	// Optional anchor on this actor. Defaults to the hack target point when unset.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hack|Effect|HUD",
+		meta = (UseComponentPicker, AllowedClasses = "/Script/Engine.SceneComponent"))
+	FComponentReference HackEffectMarkerPointReference;
+
+	// Actor-local offset from the marker anchor, in centimeters.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hack|Effect|HUD", meta = (Units = "cm"))
+	FVector HackEffectMarkerOffset = FVector::ZeroVector;
+
 	UPROPERTY(BlueprintAssignable, Category = "Hack")
 	FOnHackEffectTriggered OnHackEffectTriggered;
 
@@ -68,6 +95,10 @@ public:
 	virtual void OnUnregister() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	void ShowHackEffectMarker();
+	void ClearHackEffectMarker();
 
 	// 생성/재등록 또는 명시적인 참조 변경 후 호출한다. 위치 조회 중에는 이름 검색을 하지 않는다.
 	void RefreshHackTargetPoint();
@@ -111,9 +142,13 @@ public:
 	void MarkAsHackedOnce();
 
 private:
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<APlayerController>, FHackEffectMarkerView> HackEffectMarkerViews;
+
 	bool HasHackTargetPointReference() const;
-	USceneComponent* ResolveHackTargetPoint() const;
+	USceneComponent* ResolveTargetPoint(const FComponentReference& Reference) const;
 	TWeakObjectPtr<USceneComponent> CachedHackTargetPoint;
+	TWeakObjectPtr<USceneComponent> CachedHackEffectMarkerPoint;
 
 	UFUNCTION()
 	void OnRep_HackTags();

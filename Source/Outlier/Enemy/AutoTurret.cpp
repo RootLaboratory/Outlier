@@ -2192,6 +2192,11 @@ void AAutoTurret::RefreshCombatStatePresentation()
 
 void AAutoTurret::RefreshTeammateOutline()
 {
+	if (HackableComponent && (IsDead() || TurretLifecycleState == EAutoTurretLifecycleState::DeadPresentation
+		|| TurretLifecycleState == EAutoTurretLifecycleState::DeadPersistent))
+	{
+		HackableComponent->ClearHackEffectMarker();
+	}
 	if (UOutlierStencilSubsystem* Stencils = GetWorld() ? GetWorld()->GetSubsystem<UOutlierStencilSubsystem>() : nullptr)
 	{
 		Stencils->SetActorTeammate(this, IsEligibleForTeammateOutline());

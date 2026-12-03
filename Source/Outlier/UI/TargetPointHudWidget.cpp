@@ -15,8 +15,13 @@
 float FTargetPointHudSettings::GetDistanceScale(float Distance) const
 {
 	const float Lower = FMath::Max(0.01f, MinScale);
-	return FMath::Clamp(FMath::Max(1.0f, ReferenceDistance) / FMath::Max(1.0f, Distance),
-		Lower, FMath::Max(Lower, MaxScale));
+	const float Upper = FMath::Max(Lower, MaxScale);
+	const float PerspectiveScale = FMath::Max(1.0f, ReferenceDistance) / FMath::Max(1.0f, Distance);
+	if (DistanceScaleWeightRange.IsSet())
+	{
+		return FMath::GetMappedRangeValueClamped(DistanceScaleWeightRange.GetValue(), FVector2f(Lower, Upper), PerspectiveScale);
+	}
+	return FMath::Clamp(PerspectiveScale, Lower, Upper);
 }
 
 namespace

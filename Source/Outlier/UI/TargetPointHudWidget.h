@@ -27,6 +27,7 @@ struct OUTLIER_API FTargetPointHudSettings
 	bool bKeepBehindCamera = false;
 
 	bool bClampToViewportEdges = true;
+	TOptional<FVector2f> DistanceScaleWeightRange;
 
 	float GetDistanceScale(float Distance) const;
 	void CalculateLayout(FVector2D ScreenPoint, FVector2D ViewportSize, FVector2D ContentSize,
