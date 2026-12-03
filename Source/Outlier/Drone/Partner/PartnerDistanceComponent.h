@@ -12,6 +12,7 @@
  */
 
 class ULocalPlayerUISubSystem;
+class APawn;
 
 UCLASS()
 class OUTLIER_API UPartnerDistanceComponent : public UPartnerCharacterComponentBase
@@ -49,6 +50,8 @@ protected:
 private:
 	float CalculateDistance() const;
 	void CacheUISubsystem();
+	// 이 머신에서 로컬로 조종 중인 Partner 또는 Shooter. 없으면 nullptr.
+	APawn* GetLocalViewerPawn() const;
 	void PlayBoundaryTransitionAudio(bool bOutside);
 
 	bool bDisconnectEventSubmitted = false;

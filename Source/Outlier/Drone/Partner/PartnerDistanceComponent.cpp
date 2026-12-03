@@ -34,7 +34,7 @@ void UPartnerDistanceComponent::RefreshActivationFromPlayerState()
 		? PartnerCharacter->GetPlayerState<AOutlierPlayerState>() : nullptr;
 	const bool bShouldTick = HasBegunPlay() && IsValid(PartnerCharacter) && IsValid(ShooterCharacter)
 		&& PS && PS->IsPairSuitAcquired()
-		&& (PartnerCharacter->HasAuthority() || PartnerCharacter->IsLocallyControlled());
+		&& (PartnerCharacter->HasAuthority() || GetLocalViewerPawn());
 	SetComponentTickEnabled(bShouldTick);
 
 	if (bShouldTick)
@@ -79,13 +79,6 @@ void UPartnerDistanceComponent::TickComponent(
 		return;
 	}
 
-	if (!PartnerCharacter->HasAuthority() && !PartnerCharacter->IsLocallyControlled())
-	{
-		return;
-	}
-
-
-
 	if (!ShooterCharacter)
 	{
 		RefreshCharacterRefsFromPlayerState();
@@ -93,6 +86,12 @@ void UPartnerDistanceComponent::TickComponent(
 		{
 			return;
 		}
+	}
+
+	// 서버 판정 또는 로컬 HUD(Partner/Shooter) 표시가 필요한 머신에서만 돈다.
+	if (!PartnerCharacter->HasAuthority() && !GetLocalViewerPawn())
+	{
+		return;
 	}
 
 	if (!CachedSubsystem)
@@ -122,6 +121,8 @@ void UPartnerDistanceComponent::RefreshDistance()
 	if (CachedSubsystem)
 	{
 		CachedSubsystem->PartnerDistanceUpdate(DistanceRatio);
+		// 연결 끊김 UI 거리 텍스트: cm → m, 소수점 없이 반올림.
+		CachedSubsystem->PartnerConnectionDistanceUpdate(FMath::RoundToInt(Distance / 100.0f));
 	}
 
 	if (PartnerCharacter->HasAuthority())
@@ -211,15 +212,30 @@ float UPartnerDistanceComponent::CalculateDistance() const
 	);
 }
 
+APawn* UPartnerDistanceComponent::GetLocalViewerPawn() const
+{
+	if (PartnerCharacter && PartnerCharacter->IsLocallyControlled())
+	{
+		return PartnerCharacter.Get();
+	}
+	if (ShooterCharacter && ShooterCharacter->IsLocallyControlled())
+	{
+		return ShooterCharacter.Get();
+	}
+	return nullptr;
+}
+
 void UPartnerDistanceComponent::CacheUISubsystem()
 {
-	if (!PartnerCharacter || !PartnerCharacter->IsLocallyControlled())
+	// Partner/Shooter 중 이 머신에서 조종 중인 쪽의 LocalPlayer UI로 보낸다.
+	const APawn* LocalPawn = GetLocalViewerPawn();
+	if (!LocalPawn)
 	{
 		CachedSubsystem = nullptr;
 		return;
 	}
 
-	const APlayerController* PC = Cast<APlayerController>(PartnerCharacter->GetController());
+	const APlayerController* PC = Cast<APlayerController>(LocalPawn->GetController());
 	if (!PC)
 	{
 		CachedSubsystem = nullptr;
