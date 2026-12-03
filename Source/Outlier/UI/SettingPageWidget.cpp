@@ -72,6 +72,7 @@ void USettingPageWidget::UpdatePageScrollBar()
 void USettingPageWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
+	EnsureDefaultSettingsCached();
 	if (!PageScrollBox || !PageScrollBar) return;
 
 	PageScrollBox->SetScrollBarVisibility(ESlateVisibility::Collapsed);
@@ -163,6 +164,17 @@ bool USettingPageWidget::MoveKeyboardFocus(int32 Direction)
 	CurrentFocusedIndex = Next;
 	FocusCurrentKeyboardTarget();
 	return true;
+}
+
+bool USettingPageWidget::EnsureDefaultSettingsCached()
+{
+	if (!bDefaultSettingsCached && !IsDesignTime()) bDefaultSettingsCached = CacheDefaultSettings();
+	return bDefaultSettingsCached;
+}
+
+bool USettingPageWidget::ResetPageToDefaultSettings()
+{
+	return EnsureDefaultSettingsCached() && ApplyDefaultSettings();
 }
 
 ULocalPlayerSettingsSubsystem* USettingPageWidget::GetSettingsSubsystem() const

@@ -34,6 +34,20 @@ void UUILayerKeyHintWidget::RefreshKeyTexts()
 		EscapeKeyDisplay->SetWatchedInputAction(
 			InputConfig ? InputConfig->WidgetEscapeAction.Get() : nullptr);
 	}
+
+	if (SettingBackupKeyDisplay)
+	{
+		SettingBackupKeyDisplay->SetWatchedInputAction(
+			InputConfig ? InputConfig->WidgetSettingBackupAction.Get() : nullptr);
+	}
+}
+
+void UUILayerKeyHintWidget::SetSettingBackupHintText(const FText& InHintText)
+{
+	if (SettingBackupKeyDisplay)
+	{
+		SettingBackupKeyDisplay->SetTextOverride(InHintText);
+	}
 }
 
 void UUILayerKeyHintWidget::SetConfirmedHintText(const FText& InHintText)
@@ -62,5 +76,10 @@ void UUILayerKeyHintWidget::ClearHintTextOverrides()
 	if (EscapeKeyDisplay)
 	{
 		EscapeKeyDisplay->ClearTextOverride();
+	}
+
+	if (SettingBackupKeyDisplay)
+	{
+		SettingBackupKeyDisplay->ClearTextOverride();
 	}
 }

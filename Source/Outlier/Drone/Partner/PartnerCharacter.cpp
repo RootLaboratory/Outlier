@@ -2309,8 +2309,9 @@ void APartnerCharacter::LookInput(const FInputActionValue& Value)
 		NotifyStandbyActivity();
 	}
 
-	float YawInput   =  LookAxis.X * LookSensitivity;
-	float PitchInput = -LookAxis.Y * LookSensitivity;
+	const float EffectiveSensitivity = LookSensitivity * GetMouseSensitivity();
+	float YawInput   =  LookAxis.X * EffectiveSensitivity;
+	float PitchInput = -LookAxis.Y * EffectiveSensitivity;
 
 	if (TurnFeelCurve.IsValid())
 	{

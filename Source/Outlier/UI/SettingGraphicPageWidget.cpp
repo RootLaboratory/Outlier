@@ -49,6 +49,23 @@ void USettingGraphicPageWidget::RebuildKeyboardFocusTargets()
 	if (GraphicLeftButton) KeyboardFocusTargets.Add(GraphicLeftButton);
 }
 
+bool USettingGraphicPageWidget::CacheDefaultSettings()
+{
+	const ULocalPlayerSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
+	if (!SettingsSubsystem) return false;
+	const EOutlierResolutionPreset DefaultPreset = SettingsSubsystem->GetDefaultResolutionPreset();
+	DefaultResolutionPresetIndex = SettingsSubsystem->GetResolutionOptions().IndexOfByPredicate(
+		[DefaultPreset](const FOutlierResolutionOption& Option) { return Option.Preset == DefaultPreset; });
+	return DefaultResolutionPresetIndex != INDEX_NONE;
+}
+
+bool USettingGraphicPageWidget::ApplyDefaultSettings()
+{
+	// 확인 전 선택만 바뀐 상태도 같이 버리고, 초기값을 바로 적용한다.
+	PendingResolutionPresetIndex = DefaultResolutionPresetIndex;
+	return ApplyPendingResolutionPreset();
+}
+
 bool USettingGraphicPageWidget::HandlePageInput(ESettingPageInput Input)
 {
 	if (Input == ESettingPageInput::Confirm) return ApplyPendingResolutionPreset();

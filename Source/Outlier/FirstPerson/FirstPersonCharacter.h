@@ -21,7 +21,6 @@ class UFirstPersonInputConfig;
 class UInputAction;
 struct FInputActionValue;
 class URoomTagComponent;
-class ULocalPlayerSettingsSubsystem;
 class AFirstPersonCharacter;
 class UEnemyRoomSubsystem;
 class UOutlierArenaSubsystem;
@@ -176,8 +175,7 @@ protected:
 
 	virtual void LookInput(const FInputActionValue& Value);
 
-	UFUNCTION()
-	void HandleMouseSensitivityChanged(float NewValue);
+	float GetMouseSensitivity() const;
 
 	virtual void DoMove(float Right, float Forward);
 
@@ -331,6 +329,7 @@ private:
 	void NormalizeInteractionSphereRanges();
 
 	AActor* FindInteractTargetByTrace(FVector* OutNodeAimDirection = nullptr) const;
+	// ValidateAimAssistTarget이 있으면 서버 재검증용으로 해당 대상 하나만 보정 조건을 검사한다.
 	AActor* FindLegacyInteractTargetByTrace(const AActor* ValidateAimAssistTarget = nullptr) const;
 	bool IsValidLegacyInteractTarget(AActor* TargetActor, const UPrimitiveComponent* TargetComponent) const;
 	// Trace가 상호작용 대상을 맞히지 못했을 때 카메라 조준선과의 수직 거리가 허용치 안인 후보를 계산한다. 통과하면 OutDistance(cm)를 채운다.
@@ -390,12 +389,6 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<AActor>> NearbyInteractables;
-
-	UPROPERTY(Transient)
-	TObjectPtr<ULocalPlayerSettingsSubsystem> BoundSettingsSubsystem;
-
-	UPROPERTY(Transient)
-	float MouseSensitivity = 1.0f;
 
 	FTimerHandle InteractionTraceTimerHandle;
 

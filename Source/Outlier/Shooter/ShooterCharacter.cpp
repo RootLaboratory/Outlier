@@ -2048,7 +2048,7 @@ void AShooterCharacter::LookInput(const FInputActionValue& Value)
 	if (bIsSuitMenuOpen || IsDead()) return;
 
 	FVector2D LookAxisVector = Value.Get<FVector2D>();
-	LookAxisVector *= GetLookSensitivityScale();
+	LookAxisVector *= GetLookSensitivityScale() * GetMouseSensitivity();
 
 	DoAim(LookAxisVector.X, -LookAxisVector.Y);
 }

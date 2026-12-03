@@ -137,27 +137,6 @@ void AFirstPersonCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
 
-	// 로컬 빙의 전에 BeginPlay가 실행될 수 있으므로 입력 준비 시점에 설정을 바인딩한다.
-	if (BoundSettingsSubsystem)
-	{
-		BoundSettingsSubsystem->OnMouseSensitivityChanged.RemoveAll(this);
-		BoundSettingsSubsystem = nullptr;
-	}
-	MouseSensitivity = 1.0f;
-	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
-	{
-		if (ULocalPlayer* LocalPlayer = PlayerController->GetLocalPlayer())
-		{
-			BoundSettingsSubsystem = LocalPlayer->GetSubsystem<ULocalPlayerSettingsSubsystem>();
-			if (BoundSettingsSubsystem)
-			{
-				MouseSensitivity = BoundSettingsSubsystem->GetMouseSensitivity();
-				BoundSettingsSubsystem->OnMouseSensitivityChanged.AddUniqueDynamic(
-					this, &AFirstPersonCharacter::HandleMouseSensitivityChanged);
-			}
-		}
-	}
-
 	UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent);
 	if (!EnhancedInputComponent || !InputConfig) {
 		UE_LOG(LogTemp, Warning, TEXT("EnhancedInputComponent or InputConfig is Null"));
@@ -255,12 +234,6 @@ void AFirstPersonCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	ClearInteractionDetection();
 	OnSuitTransitionParticipantInvalidated.Broadcast(this);
 	OnSuitTransitionParticipantInvalidated.Clear();
-	if (BoundSettingsSubsystem)
-	{
-		BoundSettingsSubsystem->OnMouseSensitivityChanged.RemoveAll(this);
-		BoundSettingsSubsystem = nullptr;
-	}
-
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -290,17 +263,15 @@ void AFirstPersonCharacter::ResetMovementInput()
 void AFirstPersonCharacter::LookInput(const FInputActionValue& Value)
 {
 	// get the Vector2D move axis
-	const FVector2D LookAxisVector = Value.Get<FVector2D>();
+	const FVector2D LookAxisVector = Value.Get<FVector2D>() * GetMouseSensitivity();
 
 	// 카메라 기준이라 Y를 뒤집음
-	DoAim(
-		LookAxisVector.X * MouseSensitivity,
-		-LookAxisVector.Y * MouseSensitivity);
+	DoAim(LookAxisVector.X, -LookAxisVector.Y);
 }
 
-void AFirstPersonCharacter::HandleMouseSensitivityChanged(float NewValue)
+float AFirstPersonCharacter::GetMouseSensitivity() const
 {
-	MouseSensitivity = NewValue;
+	return ULocalPlayerSettingsSubsystem::GetMouseSensitivityForController(GetController());
 }
 
 namespace OutlierPing

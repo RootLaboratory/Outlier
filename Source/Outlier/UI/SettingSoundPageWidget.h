@@ -26,6 +26,8 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void RebuildKeyboardFocusTargets() override;
+	virtual bool CacheDefaultSettings() override;
+	virtual bool ApplyDefaultSettings() override;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "Setting|Sound")
 	TObjectPtr<USettingSliderRowWidget> TotalVolumeRow;
@@ -84,4 +86,6 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<ULocalPlayerSettingsSubsystem> BoundSettingsSubsystem;
 	bool bRefreshingSoundSettings = false;
+	// SettingBackup 시 되돌릴 볼륨 타입별 게임 초기값.
+	TMap<EOutlierAudioVolumeType, float> DefaultSoundVolumes;
 };

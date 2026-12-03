@@ -25,6 +25,7 @@
 #include "UI/UILayerGameplayTags.h"
 #include "UI/UILayerContextReceiver.h"
 #include "UI/UILayerInputReceiver.h"
+#include "UI/UILayerKeyHintWidget.h"
 #include "UI/UILayerRootWidget.h"
 #include "Widgets/SViewport.h"
 
@@ -641,6 +642,19 @@ UUserWidget* ULocalPlayerUILayerSubsystem::FindWidgetByOwnerAndClass(
 	return nullptr;
 }
 
+TArray<UUILayerKeyHintWidget*> ULocalPlayerUILayerSubsystem::GetActiveKeyHintWidgets() const
+{
+	TArray<UUILayerKeyHintWidget*> Hints;
+	for (const FUILayerEntry& Entry : LayerEntries)
+	{
+		if (UUILayerKeyHintWidget* Hint = Cast<UUILayerKeyHintWidget>(Entry.Widget.Get()); IsValid(Hint))
+		{
+			Hints.Add(Hint);
+		}
+	}
+	return Hints;
+}
+
 FGameplayTag ULocalPlayerUILayerSubsystem::GetActiveInputModeTag() const
 {
 	return CachedInputModeTag;
@@ -695,6 +709,17 @@ bool ULocalPlayerUILayerSubsystem::RouteWidgetRightInput()
 	return RouteWidgetInput(
 		&IUILayerInputReceiver::Execute_HandleUILayerRight,
 		false);
+}
+
+bool ULocalPlayerUILayerSubsystem::RouteWidgetSettingBackupInput()
+{
+	// 힌트처럼 입력을 받지 않는 레이어를 제외한 최상단 위젯만 소비한다. 처리되지 않아도 레이어는 닫지 않는다.
+	auto* Audio = GetWorld()->GetGameInstance()->GetSubsystem<UOutlierAudioSubsystem>();
+	const uint64 Before = Audio ? Audio->MenuAudioSerial : 0;
+	const bool bHandled = RouteWidgetInput(&IUILayerInputReceiver::Execute_HandleUILayerSettingBackup, false);
+	if (bHandled && Audio && Audio->MenuAudioSerial == Before)
+		OutlierAudioFeedback::Local(this, TEXT("Audio.Context.UI.Menu.Click"));
+	return bHandled;
 }
 
 bool ULocalPlayerUILayerSubsystem::BindWidgetInput(
@@ -763,6 +788,7 @@ bool ULocalPlayerUILayerSubsystem::BindWidgetInput(
 	BindRoute(Config->WidgetDownAction, &ULocalPlayerUILayerSubsystem::RouteWidgetDownInput);
 	BindRoute(Config->WidgetLeftAction, &ULocalPlayerUILayerSubsystem::RouteWidgetLeftInput);
 	BindRoute(Config->WidgetRightAction, &ULocalPlayerUILayerSubsystem::RouteWidgetRightInput);
+	BindRoute(Config->WidgetSettingBackupAction, &ULocalPlayerUILayerSubsystem::RouteWidgetSettingBackupInput);
 	return true;
 }
 
@@ -788,6 +814,7 @@ bool ULocalPlayerUILayerSubsystem::RouteWidgetPreviewKeyDown(UUserWidget* Source
 	if (IsMapped(WidgetInputConfig->WidgetDownAction)) return Route([this] { return RouteWidgetDownInput(); });
 	if (IsMapped(WidgetInputConfig->WidgetLeftAction)) return Route([this] { return RouteWidgetLeftInput(); });
 	if (IsMapped(WidgetInputConfig->WidgetRightAction)) return Route([this] { return RouteWidgetRightInput(); });
+	if (IsMapped(WidgetInputConfig->WidgetSettingBackupAction)) return Route([this] { return RouteWidgetSettingBackupInput(); });
 	return false;
 }
 

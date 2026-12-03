@@ -16,6 +16,7 @@
 #include "Enemy/VECDroneMovementComponent.h"
 #include "Outlier.h"
 #include "PostProcess/OutlierStencilSubsystem.h"
+#include "Settings/LocalPlayerSettingsSubsystem.h"
 #include "TimerManager.h"
 
 namespace
@@ -729,8 +730,10 @@ void AVECDrone::LookInput(const FInputActionValue& Value)
 		return;
 	}
 
-	const float YawInput = LookAxis.X * LookSensitivity;
-	const float PitchInput = -LookAxis.Y * LookSensitivity;
+	const float EffectiveSensitivity = LookSensitivity
+		* ULocalPlayerSettingsSubsystem::GetMouseSensitivityForController(GetController());
+	const float YawInput = LookAxis.X * EffectiveSensitivity;
+	const float PitchInput = -LookAxis.Y * EffectiveSensitivity;
 
 	AddControllerYawInput(YawInput);
 

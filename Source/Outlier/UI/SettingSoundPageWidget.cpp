@@ -61,6 +61,31 @@ void USettingSoundPageWidget::RebuildKeyboardFocusTargets()
 	}
 }
 
+bool USettingSoundPageWidget::CacheDefaultSettings()
+{
+	const ULocalPlayerSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
+	if (!SettingsSubsystem) return false;
+	DefaultSoundVolumes.Reset();
+	for (const FOutlierSoundVolumeOption& Option : SettingsSubsystem->GetSoundVolumeOptions())
+	{
+		DefaultSoundVolumes.Add(Option.VolumeType, SettingsSubsystem->GetDefaultSoundVolume(Option.VolumeType));
+	}
+	return !DefaultSoundVolumes.IsEmpty();
+}
+
+bool USettingSoundPageWidget::ApplyDefaultSettings()
+{
+	ULocalPlayerSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
+	if (!SettingsSubsystem) return false;
+	bool bApplied = true;
+	for (const TPair<EOutlierAudioVolumeType, float>& Default : DefaultSoundVolumes)
+	{
+		bApplied &= SettingsSubsystem->SetSoundVolume(Default.Key, Default.Value);
+	}
+	RefreshSoundSettings();
+	return bApplied;
+}
+
 bool USettingSoundPageWidget::HandlePageInput(ESettingPageInput Input)
 {
 	if ((Input == ESettingPageInput::Left || Input == ESettingPageInput::Right)

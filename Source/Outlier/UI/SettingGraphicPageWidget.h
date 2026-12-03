@@ -30,6 +30,8 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void RebuildKeyboardFocusTargets() override;
+	virtual bool CacheDefaultSettings() override;
+	virtual bool ApplyDefaultSettings() override;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "Setting|Graphics")
 	TObjectPtr<UTextBlock> ResolutionText;
@@ -52,4 +54,6 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<ULocalPlayerSettingsSubsystem> BoundSettingsSubsystem;
 	int32 PendingResolutionPresetIndex = INDEX_NONE;
+	// SettingBackup 시 되돌릴 게임 초기 해상도 프리셋 인덱스.
+	int32 DefaultResolutionPresetIndex = INDEX_NONE;
 };
