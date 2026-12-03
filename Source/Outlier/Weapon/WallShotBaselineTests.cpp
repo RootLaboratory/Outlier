@@ -49,7 +49,7 @@ bool FWallShotProbeAccess::ResolveWall(ARangedWeaponBase* Weapon, ACharacter* Ow
 void FWallShotProbeAccess::ConfigureControlledShot(ARangedWeaponBase* Weapon)
 {
 	// 통제 조건만 바꾼다. 생산 코드의 충돌/총구 계산과 실제 탄약 소비는 유지한다.
-	Weapon->WeaponBloomTable = nullptr;
+	Weapon->CachedBloomRows.Reset();
 	Weapon->BloomMin = Weapon->BloomMax = Weapon->BloomCurrent = Weapon->BloomPerShot = 0;
 	Weapon->RecoilMultiplier = 0;
 	// 무한 탄약 에셋도 비용 검증에서는 유한 탄창을 사용한다.

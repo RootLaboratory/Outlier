@@ -2675,9 +2675,20 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 	}
 	const FVector DetectionOrigin = GetBaseLeanViewLocation();
 	const FRotator AimRotation = GetBaseAimRotation();
+	FWeaponWallLeanProbe LeanProbe;
+	if (Values && !FMath::IsNearlyZero(CurrentLeanAlpha))
+	{
+		const FTransform View = GetWallShotViewTransform();
+		FTransform Muzzle;
+		// 서버 사격과 같은 시점 및 캐시를 사용한다. 회피 오프셋을 빼서 해제 판정의 순환을 끊는다.
+		if (WeaponWallShotPose.Evaluate({}, Values->WeaponValues, WeaponWallAvoidanceState.AimAlpha, View, Muzzle))
+		{
+			LeanProbe = { View.GetLocation(), Muzzle.GetLocation(), Muzzle.GetUnitAxis(EAxis::X), true };
+		}
+	}
 	// 기존 Actor 갱신에서 한 번 예측한 뒤 보정을 소비한다. 사격/AnimBP 조회는 시간을 진행시키지 않는다.
 	WeaponWallAvoidanceState.Update(GetWorld(), this, Weapon, DetectionOrigin,
-		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr);
+		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr, 0.0f, LeanProbe);
 	if (Values)
 	{
 		WeaponWallAvoidanceState.UpdateAim(IsAiming(), DeltaSeconds, Values->WeaponValues);
@@ -2687,7 +2698,7 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 			if (WallPredictionFrames.Max() < MaxPredictionFrames + 1) WallPredictionFrames.Reserve(MaxPredictionFrames + 1);
 			const double Now = GetWallAvoidanceServerTime();
 			if (!WallPredictionFrames.IsEmpty() && Now < WallPredictionFrames.Last().ServerTime) WallPredictionFrames.Reset();
-			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming()});
+			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming(), LeanProbe});
 			int32 Expired = 0;
 			while (Expired < WallPredictionFrames.Num()
 				&& (WallPredictionFrames.Num() - Expired > MaxPredictionFrames || Now - WallPredictionFrames[Expired].ServerTime > 1.0)) ++Expired;
