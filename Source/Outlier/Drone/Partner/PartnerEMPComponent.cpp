@@ -189,9 +189,8 @@ void UPartnerEMPComponent::ClientStartAutoTargetEMP_Implementation(float Pending
 	ClearEMPCandidates();
 	TArray<AActor*> Snapshot;
 	GatherAutoTargetSnapshot(Snapshot); // 최초 한 번만 캡처. 이후 HUD 검색 갱신은 차단한다.
-	const float DisplayDuration = Snapshot.IsEmpty() ? EMPInitialCaptureEmptyTimeout : PendingTime;
 	EnsureEMPLayerWidget();
-	if (EMPLayerWidget) EMPLayerWidget->InitializeMarkingTimer(DisplayDuration);
+	if (EMPLayerWidget) EMPLayerWidget->InitializeMarkingTimer(PendingTime);
 	ServerSetAutoTargetSnapshot(Snapshot, SessionId);
 }
 
@@ -214,8 +213,6 @@ void UPartnerEMPComponent::BeginAutoTargetPending(const TArray<AActor*>& Actors)
 	SortByForwardDepth(Sorted, AutoTargetOrigin, AutoTargetForward);
 	AutoTargetSnapshot.Reset();
 	for (AActor* Actor : Sorted) AutoTargetSnapshot.Add(Actor);
-	// 서버 검증 후에도 대상이 없으면 기본 EMP와 같은 짧은 대기 시간으로 종료한다.
-	if (AutoTargetSnapshot.IsEmpty()) AutoTargetPendingTime = FMath::Max(EMPInitialCaptureEmptyTimeout, 0.0f);
 	NextAutoTargetIndex = 0;
 	bAwaitingAutoTargetSnapshot = false;
 	AutoTargetStartTime = GetWorld()->GetTimeSeconds();
@@ -288,12 +285,8 @@ void UPartnerEMPComponent::ClientStartEMPSearch_Implementation(float InMarkingTi
 
 	if (EMPLayerWidget)
 	{
-		const bool bInitialCaptureEmpty = EMPCandidateActors.IsEmpty(); //Capture 시 없으면, N초 뒤에 Widget 삭제 및, EMP 종료.
-		const float ExpirationTime = bInitialCaptureEmpty
-			? EMPInitialCaptureEmptyTimeout // 조기 종료 값
-			: EMPMarkingTime;
-
-		EMPLayerWidget->InitializeMarkingTimer(ExpirationTime);
+		// 후보가 없어도 조기 종료하지 않고 마킹 시간을 그대로 유지한다.
+		EMPLayerWidget->InitializeMarkingTimer(EMPMarkingTime);
 	}
 
 }

@@ -49,9 +49,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "EMP|Early Complete", meta = (ClampMin = "0.0", UIMin = "0.0", Units = "s"))
 	float EMPEarlyCompleteValue = 0.5f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "EMP|CancleTime")
-	float EMPInitialCaptureEmptyTimeout = 0.2f;
-
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "EMP|Candidate")
 	FGameplayTagContainer RequiredEMPTags;
 
