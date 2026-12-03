@@ -92,6 +92,15 @@ protected:
 	FGameplayTagContainer InteractionAudioContextTags;
 
 	/** Sphere overlap radius used to show nearby interaction widgets. */
+	UPROPERTY(EditDefaultsOnly, Category = "Ping", meta = (ClampMin = "100.0", Units = "cm"))
+	float MaxPingDistance = 10000.0f;
+
+	// 서버가 받는 최소 입력 간격. 연타로 복제가 몰리지 않게 막는다.
+	UPROPERTY(EditDefaultsOnly, Category = "Ping", meta = (ClampMin = "0.0", Units = "s"))
+	float MinPingInterval = 0.2f;
+
+	double LastServerPingTime = -1.0;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (DisplayName = "Interaction Widget Exposed Range", ClampMin = "0.0", Units = "cm"))
 	float InteractionWidgetExposedRange = 100.0f;
 
@@ -175,6 +184,15 @@ protected:
 	void DoAim(float Yaw, float Pitch);
 
 	void HandleInteractionInputStarted();
+
+	// --- 핑 (마우스 휠 클릭) ---
+	// 메인 HUD에 PingLayer가 있을 때만 카메라 정면을 트레이스해서 서버에 보낸다.
+	// 서버는 PlayerState의 핑 슬롯을 덮어쓰고, 페어 양쪽 HUD의 PingLayer가 그 값을 읽어 표시한다.
+	void HandlePingInput();
+	bool CanRequestPing() const;
+
+	UFUNCTION(Server, Reliable)
+	void ServerRequestPing(FVector_NetQuantize Location);
 
 	virtual bool CanInteract() const;
 	bool IsArenaPlacementInputLocked() const;

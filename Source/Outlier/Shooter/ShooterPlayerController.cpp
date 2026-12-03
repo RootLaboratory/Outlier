@@ -148,11 +148,11 @@ void AShooterPlayerController::RefreshShooterSuitHUDFromPlayerState()
 	const AOutlierPlayerState* OutlierPlayerState = GetPlayerState<AOutlierPlayerState>();
 	const bool bSuitAcquired = OutlierPlayerState && OutlierPlayerState->GetAcquiredSuit();
 
-	ControlMainWidget(bSuitAcquired);
 	if (ULocalPlayerUISubSystem* UISubsystem = GetLocalUISubsystem())
 	{
 		UISubsystem->OnShooterSuitAcquiredChanged(bSuitAcquired);
 	}
+	ControlMainWidget(bSuitAcquired);
 	if (!bSuitAcquired && AbilityUIInstance)
 	{
 		AbilityUIInstance->SetVisibility(ESlateVisibility::Collapsed);

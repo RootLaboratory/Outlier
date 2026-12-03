@@ -3,6 +3,7 @@
 
 #include "OutlierPlayerState.h"
 #include "Logging/OutlierLog.h"
+#include "UI/PingLayerWidget.h"
 #include "LocalPlayerUISubSystem.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/GameInstance.h"
@@ -110,6 +111,98 @@ bool AOutlierPlayerState::IsEditorPairInvulnerable() const
 	return GetWorld() && GetWorld()->WorldType == EWorldType::PIE && IsDebugPairInvulnerable();
 }
 #endif
+
+AOutlierPlayerState* AOutlierPlayerState::FindPairPeerPlayerState() const
+{
+	// 본체 링크는 양쪽 PS에 모두 복제되므로 클라이언트에서도 상대 본체를 거쳐 닿는다.
+	const APawn* PeerBody = IsShooterPlayer() ? static_cast<const APawn*>(GetPartnerCharacter())
+		: IsPartnerPlayer() ? static_cast<const APawn*>(GetShooterCharacter()) : nullptr;
+	if (PeerBody)
+	{
+		if (AOutlierPlayerState* Peer = PeerBody->GetPlayerState<AOutlierPlayerState>(); Peer && Peer != this)
+		{
+			return Peer;
+		}
+	}
+	const AGameStateBase* GameState = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+	if (!GameState || PairId == INDEX_NONE)
+	{
+		return nullptr;
+	}
+	for (APlayerState* Candidate : GameState->PlayerArray)
+	{
+		AOutlierPlayerState* Peer = Cast<AOutlierPlayerState>(Candidate);
+		if (Peer && Peer != this && Peer->GetPairId() == PairId && !Peer->IsOnlyASpectator())
+		{
+			return Peer;
+		}
+	}
+	return nullptr;
+}
+
+void AOutlierPlayerState::SetPing(const FVector& Location, double StartServerTime)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	PingState.Location = Location;
+	PingState.StartServerTime = StartServerTime;
+	PingState.bActive = true;
+	++PingState.Sequence;
+	ForceNetUpdate();
+	// 리슨 서버 호스트는 OnRep이 불리지 않으므로 직접 전달한다.
+	NotifyPingToLocalHud();
+}
+
+void AOutlierPlayerState::OnRep_PingState()
+{
+	NotifyPingToLocalHud();
+}
+
+void AOutlierPlayerState::NotifyPingToLocalHud() const
+{
+	if (PlayerRole == EOutlierPlayerRole::None || !GetWorld())
+	{
+		return;
+	}
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* Controller = It->Get();
+		const AOutlierPlayerState* LocalState = Controller && Controller->IsLocalController()
+			? Controller->GetPlayerState<AOutlierPlayerState>() : nullptr;
+		// 다른 Pair의 핑은 보이지 않는다.
+		if (!LocalState || (LocalState != this && LocalState->GetPairId() != PairId))
+		{
+			continue;
+		}
+		UPingLayerWidget* PingLayer = UPingLayerWidget::FindForPlayer(Controller);
+		if (!PingLayer)
+		{
+			continue;
+		}
+		if (PingState.bActive)
+		{
+			PingLayer->ShowPing(PlayerRole, PingState, LocalState == this);
+		}
+		else
+		{
+			PingLayer->HidePing(PlayerRole);
+		}
+	}
+}
+
+void AOutlierPlayerState::ClearPing()
+{
+	if (!HasAuthority() || !PingState.bActive)
+	{
+		return;
+	}
+	// Sequence는 유지해야 다음 핑이 이전 핑과 구분된다.
+	PingState.bActive = false;
+	ForceNetUpdate();
+	NotifyPingToLocalHud();
+}
 
 void AOutlierPlayerState::SetSuitDisabledByPartnerBoundary(bool bDisabled)
 {
@@ -1098,6 +1191,7 @@ void AOutlierPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	DOREPLIFETIME(AOutlierPlayerState, ShooterCharacter);
 	DOREPLIFETIME(AOutlierPlayerState, PartnerCharacter);
 	DOREPLIFETIME(AOutlierPlayerState, bSuitDisabledByPartnerBoundary);
+	DOREPLIFETIME(AOutlierPlayerState, PingState);
 	DOREPLIFETIME_CONDITION(AOutlierPlayerState, ShooterActivatedUpgradeNodeIds, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(AOutlierPlayerState, PartnerActivatedUpgradeNodeIds, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(AOutlierPlayerState, ShooterUpgradeRestoreRevision, COND_OwnerOnly);

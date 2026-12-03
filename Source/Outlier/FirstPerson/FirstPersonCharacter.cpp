@@ -43,6 +43,10 @@
 #include "Drone/Partner/PartnerEMPComponent.h"
 #include "GameplayTags/OutlierGameplayTags.h"
 #include "Interaction/ActorBodyTargeting.h"
+#include "CollisionQueryParams.h"
+#include "GameFramework/GameStateBase.h"
+#include "OutlierPlayerState.h"
+#include "UI/PingLayerWidget.h"
 
 
 // Sets default values
@@ -177,6 +181,12 @@ void AFirstPersonCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	EnhancedInputComponent->BindAction(InputConfig->InteractionAction, ETriggerEvent::Completed, this, &AFirstPersonCharacter::EndInteract);
 	EnhancedInputComponent->BindAction(InputConfig->InteractionAction, ETriggerEvent::Canceled, this, &AFirstPersonCharacter::EndInteract);
 
+	// Ping
+	if (InputConfig->PingAction)
+	{
+		EnhancedInputComponent->BindAction(InputConfig->PingAction, ETriggerEvent::Started, this, &AFirstPersonCharacter::HandlePingInput);
+	}
+
 	// EnhancedInputComponent->BindAction(InputConfig->DebugArenaReload, ETriggerEvent::Started, this, &AFirstPersonCharacter::ArenaReload);
 }
 
@@ -291,6 +301,80 @@ void AFirstPersonCharacter::LookInput(const FInputActionValue& Value)
 void AFirstPersonCharacter::HandleMouseSensitivityChanged(float NewValue)
 {
 	MouseSensitivity = NewValue;
+}
+
+namespace OutlierPing
+{
+	// 서버 판정은 클라이언트 시점과 어긋날 수 있으니 거리 검증에 여유를 둔다.
+	constexpr float ServerDistanceTolerance = 1.25f;
+
+	// 페어 사망은 Shooter 사망이다. Partner 본체는 따로 죽지 않는다.
+	bool IsPairDead(const AOutlierPlayerState* State)
+	{
+		const AShooterCharacter* Shooter = State ? State->GetShooterCharacter() : nullptr;
+		return Shooter && Shooter->IsDead();
+	}
+}
+
+bool AFirstPersonCharacter::CanRequestPing() const
+{
+	const AFirstPersonPlayerController* PlayerController = Cast<AFirstPersonPlayerController>(GetController());
+	if (!IsLocallyControlled() || !PlayerController || PlayerController->IsHudHiddenForDeath())
+	{
+		return false;
+	}
+	if (!UPingLayerWidget::FindForPlayer(PlayerController))
+	{
+		return false;
+	}
+	return !OutlierPing::IsPairDead(GetPlayerState<AOutlierPlayerState>());
+}
+
+void AFirstPersonCharacter::HandlePingInput()
+{
+	if (!CanRequestPing())
+	{
+		return;
+	}
+	FVector ViewLocation;
+	FRotator ViewRotation;
+	GetController()->GetPlayerViewPoint(ViewLocation, ViewRotation);
+	const FVector TraceEnd = ViewLocation + ViewRotation.Vector() * MaxPingDistance;
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(OutlierPing), false, this);
+	Params.AddIgnoredActor(CurrentWeapon);
+	// 무기·자식 액터 등 내게 붙은 액터가 카메라 앞을 막으면 핑이 고정 위치에 찍힌다.
+	TArray<AActor*> AttachedActors;
+	GetAttachedActors(AttachedActors, true, true);
+	Params.AddIgnoredActors(AttachedActors);
+	FHitResult Hit;
+	const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, ViewLocation, TraceEnd, ECC_Visibility, Params);
+	if (bHit)
+	{
+		ServerRequestPing(Hit.ImpactPoint);
+	}
+}
+
+void AFirstPersonCharacter::ServerRequestPing_Implementation(FVector_NetQuantize Location)
+{
+	AOutlierPlayerState* State = GetPlayerState<AOutlierPlayerState>();
+	if (!State || State->IsOnlyASpectator() || OutlierPing::IsPairDead(State))
+	{
+		return;
+	}
+	const AGameStateBase* GameState = GetWorld()->GetGameState();
+	const double Now = GameState ? GameState->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+	if (LastServerPingTime >= 0.0 && Now - LastServerPingTime < MinPingInterval)
+	{
+		return;
+	}
+	const float MaxDistance = MaxPingDistance * OutlierPing::ServerDistanceTolerance;
+	if (FVector::DistSquared(GetActorLocation(), Location) > FMath::Square(MaxDistance))
+	{
+		return;
+	}
+	LastServerPingTime = Now;
+	State->SetPing(Location, Now);
 }
 
 void AFirstPersonCharacter::HandleInteractionInputStarted()

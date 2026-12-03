@@ -30,6 +30,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Input")
 	TObjectPtr<UInputAction> InteractionAction;
 
+	/** Ping Input Action (마우스 휠 클릭). 표시는 메인 HUD의 PingLayer가 맡는다. */
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> PingAction;
+
 	// UPROPERTY(EditAnywhere, Category = "Debug")
 	// TObjectPtr<UInputAction> DebugArenaReload;
 };

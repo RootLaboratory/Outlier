@@ -498,11 +498,14 @@ void ULocalPlayerUISubSystem::ResetVitalityPresentation()
 void ULocalPlayerUISubSystem::OnShooterSuitAcquiredChanged(bool bAcquired)
 {
 	bShooterSuitAcquired = bAcquired;
-	if (UGangTongMainUI* PartnerMainUI = Cast<UGangTongMainUI>(GetMainUI()))
+	UMainUIBase* MainUI = GetMainUI();
+	if (!MainUI) return;
+	MainUI->SetShooterSuitAcquired(bAcquired);
+	if (UGangTongMainUI* PartnerMainUI = Cast<UGangTongMainUI>(MainUI))
 	{
 		PartnerMainUI->SetSuitGatedModulesEnabled(bAcquired);
 	}
-	if (UShooterMainWidget* ShooterMainUI = Cast<UShooterMainWidget>(GetMainUI()))
+	if (UShooterMainWidget* ShooterMainUI = Cast<UShooterMainWidget>(MainUI))
 	{
 		ShooterMainUI->SetCrosshairSuitAcquired(bAcquired);
 	}

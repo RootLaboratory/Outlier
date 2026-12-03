@@ -48,6 +48,7 @@ public:
 	virtual void On_RepAbilityabledByDistance();
 	// 서버 경계 판정이 복제된 뒤 로컬 플레이어에서만 호출된다. 슈트 전환 잠금과는 별개다.
 	void SetConnectionLost(bool bLost);
+	void SetShooterSuitAcquired(bool bAcquired) { bShooterSuitAcquired = bAcquired; }
 
 	virtual void ModulesControl(bool Flag);
 	/** HUD 비활성화 시 레이어를 숨긴 뒤 호출된다. 사망 가시성에는 실행되지 않는다. */
@@ -84,6 +85,7 @@ protected:
 
 	// DefaultLayer 직속 Layer의 전역 가시성 상태. 개별 모듈의 활성 상태와는 별개다.
 	bool bModulesActive = false;
+	bool bShooterSuitAcquired = false;
 	bool bConnectionLost = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Ability Sections")
@@ -106,4 +108,10 @@ public:
 	// 파트너와 연결이 끊긴 동안만 표시한다. Shooter/GangTong 메인 WBP 모두 같은 이름으로 배치한다.
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "UI|Connection")
 	TObjectPtr<UWidget> ConnectionWidget;
+
+	// 핑 표시 레이어(WBP_PingLayer, Outlier 모듈의 UPingLayerWidget 파생). HUD와 함께 미리 만들어 두고 재사용한다.
+	// 플러그인은 Outlier를 참조할 수 없으므로 UUserWidget으로 두고 사용하는 쪽에서 캐스트한다.
+	// Shooter/GangTong 메인 WBP 모두 PingLayer라는 이름으로 반드시 배치한다(없으면 WBP 컴파일 오류).
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "UI|Ping")
+	TObjectPtr<UUserWidget> PingLayer;
 };
