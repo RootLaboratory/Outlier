@@ -81,6 +81,14 @@ enum class ESuitTransitionPhase : uint8
 	FadingIn
 };
 
+UENUM()
+enum class EReloadFireInput : uint8
+{
+	Press,
+	Release,
+	Cancel
+};
+
 // Slice 5의 Controller 연결은 이 서버 단계 변경을 전달하고, 실제 완료만 아래 응답 경계로 돌려준다.
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnSuitTransitionPhaseChanged, const FGuid&, ESuitTransitionPhase);
 
@@ -645,6 +653,8 @@ protected:
 	virtual void ServerInteract_Implementation(AActor* TargetActor, int32 HoldAttemptId,
 		FVector_NetQuantizeNormal NodeAimDirection, uint32 WeaponPickupRequest) override;
 	virtual void HandleAttackInputReleased() override;
+	void HandleAttackInputCanceled();
+	bool bFreshAttackKeyPress = false;
 	bool bPreparingWeaponEquip = false;
 	bool bAwaitingServerEquipCompletion = false;
 	struct FWeaponActionNotifyContext
@@ -662,6 +672,7 @@ protected:
 	TWeakObjectPtr<ULocalPlayerSettingsSubsystem> SprintSettingsSubsystem;
 	TArray<FKey> SprintInputKeys;
 	TArray<FKey> AimInputKeys;
+	TArray<FKey> AttackInputKeys;
 	void BindActionInputReset();
 	void UnbindSprintSettings();
 	void HandleSprintSettingsContextChanged(EOutlierPlayerRole SettingsRole);
@@ -951,6 +962,7 @@ public:
 	void ResetActionInput();
 	void NotifySprintKeyPressed(FKey Key);
 	void NotifyAimKeyEvent(FKey Key, bool bPressed);
+	void NotifyAttackKeyEvent(FKey Key, bool bPressed);
 	bool IsSliding() const;
 	bool AllowsMeleeAttackWhileSliding() const { return bAllowMeleeAttackWhileSliding; }
 	bool IsSprinting() const;
@@ -1096,6 +1108,7 @@ protected:
 	void TrySwitchWeapon1();
 	void TrySwitchWeapon2();
 	void TrySwitchWeapon3();
+	void TryCycleWeapon(bool bNext);
 	void SelectWeaponByIndex(int32 SlotIndex);
 
 	void HandleAimPressed();
@@ -1193,6 +1206,9 @@ protected:
 	void ServerReload();
 	UFUNCTION(Server, Reliable)
 	void ServerReloadRequest(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration);
+	UFUNCTION(Server, Reliable)
+	void ServerReloadFireInput(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration,
+		uint32 InputSequence, EReloadFireInput Input);
 	UFUNCTION(Client, Reliable)
 	void ClientReloadResult(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration, bool bAccepted, bool bFinished = false);
 	UFUNCTION(NetMulticast, Reliable)

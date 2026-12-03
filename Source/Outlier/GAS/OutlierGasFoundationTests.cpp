@@ -3018,7 +3018,7 @@ bool FOutlierGasShooterWeaponOverchargeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Weapon Overcharge grants its exact state"), Shooter->IsWeaponOvercharged());
 	TestFalse(TEXT("Activation cancels the in-progress reload"), Rifle->IsReloading());
 	TestEqual(TEXT("Activation immediately fills the magazine"), Rifle->GetCurrentAmmo(), Rifle->GetMagazineSize());
-	TestEqual(TEXT("Activation fills only the base Shield"), Shooter->GetCurShield(), 100.0f);
+	TestEqual(TEXT("Activation preserves the existing base Shield"), Shooter->GetCurShield(), 40.0f);
 	TestEqual(TEXT("Activation preserves Partner Shield"), Shooter->GetCurPartnerShield(), 5.0f);
 	TestFalse(TEXT("Reload input is ignored while overcharged"), Rifle->CanReload());
 	Rifle->ConsumeAmmo();
@@ -3040,8 +3040,8 @@ bool FOutlierGasShooterWeaponOverchargeTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Shield drain consumes Partner Shield first"), Shooter->GetCurPartnerShield(), 0.0f);
 	TestTrue(
-		TEXT("Shield drain continues into base Shield after Partner Shield"),
-		Shooter->GetCurShield() < 92.0f && Shooter->GetCurShield() > 88.0f);
+		TEXT("Shield drain continues from the pre-activation base Shield after Partner Shield"),
+		Shooter->GetCurShield() < 32.0f && Shooter->GetCurShield() > 28.0f);
 
 	ShooterASC->SetNumericAttributeBase(UOutlierShieldAttributeSet::GetShieldAttribute(), 0.25f);
 	ShooterASC->SetNumericAttributeBase(UOutlierShieldAttributeSet::GetPartnerShieldAttribute(), 0.25f);

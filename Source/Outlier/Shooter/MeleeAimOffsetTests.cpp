@@ -89,6 +89,8 @@ bool FOutlierMeleeAimOffsetTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+#if WITH_EDITOR
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutlierMeleeSocketFreshnessTest,
 	"Outlier.Weapon.Melee.SocketFreshness",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -143,5 +145,7 @@ bool FOutlierMeleeSocketFreshnessTest::RunTest(const FString& Parameters)
 	}
 	return true;
 }
+
+#endif
 
 #endif

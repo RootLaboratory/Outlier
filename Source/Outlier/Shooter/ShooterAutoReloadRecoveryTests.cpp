@@ -108,6 +108,7 @@ bool FShooterAutoReloadRecoveryTest::RunTest(const FString& Parameters)
 		Combat->CancelReloadInternal();
 		Shooter->EndActionLock(Shooter->GetActionLock());
 		Combat->ResetAutoReloadRecovery();
+		Combat->TryStopAttack();
 		Combat->ClearInputIntent();
 		Weapon->RestoreCheckpointAmmo(Ammo);
 		Shooter->RefreshCombatState();
@@ -119,14 +120,176 @@ bool FShooterAutoReloadRecoveryTest::RunTest(const FString& Parameters)
 	};
 	TickTimers();
 
-	// 마지막 탄의 기존 즉시 재장전은 유지한다. 복구 추가가 정상 발사 경로를 늦추지 않는다.
+	// 평상시 발사 입력으로 마지막 탄을 소모하고, 같은 홀드가 장전 완료를 넘어 이어지는지 확인한다.
 	ResetFixture(1);
-	Weapon->StartAttack();
+	TestTrue(TEXT("Concrete rifle supports sustained automatic fire"), Weapon->IsAutomaticFire() && !Weapon->HasFixedBurst());
+	Combat->TryStartAttack();
 	TestEqual(TEXT("Actual last shot consumes the final round"), Weapon->GetCurrentAmmo(), 0);
 	if (!CheckStarted(TEXT("Actual last shot still begins immediate reload")))
 	{
 		return false;
 	}
+	TestTrue(TEXT("Fire input remains held while reloading"), Combat->IsFireInputHeld());
+	Combat->HandleReloadCommitNotify();
+	TestEqual(TEXT("Ammo commit does not fire while reload is locked"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Held input fires one round as soon as reload completes"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize() - 1);
+	TestTrue(TEXT("Reload completion restores automatic fire"), Weapon->IsAttacking());
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("A duplicate finish cannot fire again"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize() - 1);
+	Combat->TryStopAttack();
+	TestFalse(TEXT("A release stops resumed automatic fire"), Weapon->IsAttacking());
+
+	ResetFixture(1);
+	Combat->TryStartAttack();
+	if (!CheckStarted(TEXT("Automatic reload starts before a release")))
+	{
+		return false;
+	}
+	Combat->TryStopAttack();
+	// 마지막 서버 입력이 다시 Hold여도 이전 연사의 Release를 되돌리지 않는다.
+	Combat->ApplyFireInput(true);
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Released fire cannot resume from the old reload"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+	TestFalse(TEXT("Released fire leaves no active automatic fire"), Weapon->IsAttacking());
+
+	ResetFixture(1);
+	Combat->TryStartAttack();
+	if (!CheckStarted(TEXT("Automatic reload starts before an interruption")))
+	{
+		return false;
+	}
+	Combat->HandleReloadMontageEnded(Montage, true);
+	TickTimers();
+	if (!CheckStarted(TEXT("Interrupted reload recovers the empty magazine")))
+	{
+		return false;
+	}
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Recovery after interruption does not resume the canceled fire"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+	TestFalse(TEXT("Interrupted fire leaves no active automatic fire"), Weapon->IsAttacking());
+
+	ResetFixture(1);
+	Combat->TryStartAttack();
+	if (!CheckStarted(TEXT("Automatic reload starts before an equip transition")))
+	{
+		return false;
+	}
+	Combat->PrepareForWeaponEquip();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("An old reload finish cannot resume fire after equip starts"), Weapon->GetCurrentAmmo(), 0);
+	TestFalse(TEXT("Equip clears the held-fire resume request"), Combat->bResumeFireAfterReload);
+
+	// 실제 연사를 수동 장전으로 끊고, 탄약 커밋과 완료 사이에는 발사하지 않는지 확인한다.
+	ResetFixture(Weapon->GetMagazineSize());
+	Combat->TryStartAttack();
+	TestTrue(TEXT("Manual reload begins from active automatic fire"), Weapon->IsAttacking());
+	Combat->TryReload();
+	if (!CheckStarted(TEXT("Manual reload starts with fire held")))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Manual reload retains the original fire hold"), Combat->IsFireInputHeld());
+	Combat->HandleReloadCommitNotify();
+	TestEqual(TEXT("Manual reload commit does not fire while locked"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Manual reload completion fires without a second press"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize() - 1);
+	TestTrue(TEXT("Manual reload completion restores automatic fire"), Weapon->IsAttacking());
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Duplicate manual reload completion does not fire again"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize() - 1);
+
+	ResetFixture(Weapon->GetMagazineSize());
+	Combat->TryStartAttack();
+	Combat->TryReload();
+	if (!CheckStarted(TEXT("Manual reload starts before release")))
+	{
+		return false;
+	}
+	Combat->TryStopAttack();
+	Combat->ApplyFireInput(true);
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Release during manual reload invalidates the original hold"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+	TestFalse(TEXT("Manual reload after release does not restart fire"), Weapon->IsAttacking());
+
+	ResetFixture(1);
+	Combat->ApplyFireInput(true);
+	Combat->TryReload();
+	if (!CheckStarted(TEXT("Manual reload can start while the fire input is held but idle")))
+	{
+		return false;
+	}
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Manual reload does not start fire from an idle hold"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+
+	uint32 ReloadFireSequence = 0;
+	const auto RouteReloadFire = [&](EReloadFireInput Input)
+	{
+		return Combat->RouteReloadFireInput(++ReloadFireSequence, Input);
+	};
+	for (const bool bAutomaticReload : {false, true})
+	{
+		for (const bool bHoldNewPress : {false, true})
+		{
+			ResetFixture(1);
+			if (bAutomaticReload)
+			{
+				Combat->TryStartAttack();
+				Combat->TryStopAttack();
+			}
+			else
+			{
+				Combat->TryReload();
+			}
+			if (!CheckStarted(TEXT("Reload begins before the new fire input")))
+			{
+				return false;
+			}
+
+			Combat->HandleReloadCommitNotify();
+			TestTrue(TEXT("New fire input is accepted after ammo commit while still locked"), RouteReloadFire(EReloadFireInput::Press));
+			if (!bHoldNewPress)
+			{
+				RouteReloadFire(EReloadFireInput::Release);
+				Combat->TryStopAttack();
+				RouteReloadFire(EReloadFireInput::Press);
+				RouteReloadFire(EReloadFireInput::Release);
+				Combat->TryStopAttack();
+				// 지연된 Press와 이동 입력 복원은 최종 Release를 덮어쓰지 못한다.
+				Combat->HandleReloadFireInput(Weapon, Combat->ActiveReloadRequest, Combat->ActiveReloadEquipGeneration,
+					ReloadFireSequence - 1, EReloadFireInput::Press);
+				Combat->ApplyFireInput(true);
+			}
+			TestEqual(TEXT("Fire reservation waits for the reload lock"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+			Combat->FinishReloadInternal();
+			Combat->FinishReloadInternal();
+			TestEqual(TEXT("A reload consumes at most one reserved first shot"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize() - 1);
+			TestEqual(TEXT("Only the new held input starts automatic fire"), Weapon->IsAttacking(), bHoldNewPress);
+		}
+	}
+
+	ResetFixture(1);
+	Combat->TryReload();
+	RouteReloadFire(EReloadFireInput::Press);
+	RouteReloadFire(EReloadFireInput::Cancel);
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("Canceled input clears the reserved first shot"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
+
+	ResetFixture(1);
+	Combat->TryReload();
+	RouteReloadFire(EReloadFireInput::Press);
+	const uint32 CanceledReload = Combat->ActiveReloadRequest;
+	const uint32 Generation = Combat->ActiveReloadEquipGeneration;
+	Combat->CancelReloadInternal();
+	Combat->TryReload();
+	Combat->HandleReloadFireInput(Weapon, CanceledReload, Generation, ++ReloadFireSequence, EReloadFireInput::Press);
+	Combat->HandleReloadCommitNotify();
+	Combat->FinishReloadInternal();
+	TestEqual(TEXT("An old reload press cannot fire after a later reload"), Weapon->GetCurrentAmmo(), Weapon->GetMagazineSize());
 
 	// 빈 탄창 공격과 중복 완료 알림은 다음 프레임에 하나의 실제 Reload만 시작한다.
 	ResetFixture(0);

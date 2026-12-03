@@ -33,6 +33,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Input")
 	UInputAction* SwitchWeapon3Action;
 
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> NextWeaponAction = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> PreviousWeaponAction = nullptr;
+
 	/** Sprint Input Action */
 	UPROPERTY(EditAnywhere, Category = "Input")
 	UInputAction* SprintAction;

@@ -18,6 +18,56 @@
 #include "UObject/UnrealType.h"
 #include <limits>
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShooterWeaponCycleTest,
+	"Outlier.Shooter.Equip.WeaponCycle", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FShooterWeaponCycleTest::RunTest(const FString& Parameters)
+{
+	UClass* RifleClass = LoadClass<ARangedWeaponBase>(nullptr, TEXT("/Game/Blueprints/Weapon/BP_Rifle.BP_Rifle_C"));
+	if (!TestNotNull(TEXT("Rifle Blueprint"), RifleClass))
+	{
+		return false;
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
+		MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("WeaponCycle")), GetTransientPackage());
+	if (!TestNotNull(TEXT("Weapon cycle world"), World))
+	{
+		return false;
+	}
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+	};
+
+	UShooterInventoryComponent* Inventory = NewObject<UShooterInventoryComponent>();
+	Inventory->WeaponSlots.SetNum(static_cast<int32>(EWeaponSlot::Max));
+	FActorSpawnParameters Spawn;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWeaponBase* Primary = World->SpawnActor<ARangedWeaponBase>(RifleClass, Spawn);
+	AWeaponBase* Secondary = World->SpawnActor<ARangedWeaponBase>(RifleClass, Spawn);
+	AWeaponBase* Melee = World->SpawnActor<ARangedWeaponBase>(RifleClass, Spawn);
+	if (!TestNotNull(TEXT("Primary fixture"), Primary) || !TestNotNull(TEXT("Secondary fixture"), Secondary)
+		|| !TestNotNull(TEXT("Melee slot fixture"), Melee))
+	{
+		return false;
+	}
+	Inventory->WeaponSlots[static_cast<int32>(EWeaponSlot::Primary)] = Primary;
+	Inventory->WeaponSlots[static_cast<int32>(EWeaponSlot::Secondary)] = Secondary;
+	Inventory->WeaponSlots[static_cast<int32>(EWeaponSlot::Melee)] = Melee;
+	TestEqual(TEXT("Next selects the following slot"), Inventory->FindCycledWeaponSlot(Primary, true), EWeaponSlot::Secondary);
+	TestEqual(TEXT("Previous wraps to the last slot"), Inventory->FindCycledWeaponSlot(Primary, false), EWeaponSlot::Melee);
+	TestEqual(TEXT("Next wraps to the first slot"), Inventory->FindCycledWeaponSlot(Melee, true), EWeaponSlot::Primary);
+	TestEqual(TEXT("Unequipped next selects the first slot"), Inventory->FindCycledWeaponSlot(nullptr, true), EWeaponSlot::Primary);
+	TestEqual(TEXT("Unequipped previous selects the last slot"), Inventory->FindCycledWeaponSlot(nullptr, false), EWeaponSlot::Melee);
+	Inventory->WeaponSlots[static_cast<int32>(EWeaponSlot::Secondary)] = nullptr;
+	TestEqual(TEXT("Next skips an empty slot"), Inventory->FindCycledWeaponSlot(Primary, true), EWeaponSlot::Melee);
+	TestEqual(TEXT("Previous skips an empty slot"), Inventory->FindCycledWeaponSlot(Melee, false), EWeaponSlot::Primary);
+	Inventory->WeaponSlots[static_cast<int32>(EWeaponSlot::Melee)] = nullptr;
+	TestEqual(TEXT("Only equipped weapon produces no target"), Inventory->FindCycledWeaponSlot(Primary, true), EWeaponSlot::Unarmed);
+	TestEqual(TEXT("Only equipped weapon produces no previous target"), Inventory->FindCycledWeaponSlot(Primary, false), EWeaponSlot::Unarmed);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShooterEquipLifecycleTest,
 	"Outlier.Shooter.Equip.Lifecycle", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

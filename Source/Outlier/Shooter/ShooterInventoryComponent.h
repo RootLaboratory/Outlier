@@ -66,6 +66,7 @@ public:
 	void TrySwitchWeapon1();
 	void TrySwitchWeapon2();
 	void TrySwitchWeapon3();
+	void TryCycleWeapon(bool bNext);
 	void SelectWeaponByIndex(int32 SlotIndex, uint32 FireRequest = 0);
 
 	void HandleEquipWeapon(AWeaponBase* Weapon, uint32 FireRequest = 0);
@@ -91,6 +92,9 @@ public:
 public:
 
 private:
+	EWeaponSlot FindCycledWeaponSlot(const AWeaponBase* EquippedWeapon, bool bNext) const;
+	friend class FShooterWeaponCycleTest;
+
 	// 슬롯 구성이 바뀐 직후에 호출한다. WeaponSlots 를 그대로 베껴 PlayerState 에 남긴다.
 	// 파괴 경로(CleanupOwnedWeapons/EndPlay)에서는 절대 부르지 않는다 — 비워진 인벤토리로
 	// 기록을 덮어쓰게 되고, 그 시점에는 이미 이 기록이 유일한 복원 근거다.
