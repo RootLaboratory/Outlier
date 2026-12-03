@@ -280,6 +280,10 @@ public:
 	void ClientArenaLoad(FVector InSpawnLocation, uint32 ReconnectRequestId, uint32 GameplayGeneration = 0);
 
 	UFUNCTION(Client, Reliable)
+	void ClientAdmitListenArena(FVector InSpawnLocation, uint32 GameplayGeneration, const FGuid& MatchId,
+		bool bUseStageBootstrap);
+
+	UFUNCTION(Client, Reliable)
 	void ClientPushUILayer(const FUILayerPushRequest& Request);
 
 	UFUNCTION(Client, Reliable)
@@ -496,6 +500,8 @@ public:
 
 	UFUNCTION()
 	void HandleArenaShown();
+	void HandleClientArenaLoad(FVector InSpawnLocation, uint32 ReconnectRequestId, uint32 GameplayGeneration,
+		const FGuid& MatchId, bool bUseStageBootstrap = false);
 	void HandleArenaGameplayReady(uint32 GameplayGeneration);
 	void HandleArenaGameplayUnloaded(uint32 GameplayGeneration);
 	void ControlMainWidget(bool InFlag) const;
@@ -819,6 +825,7 @@ private:
 protected:
 
 	bool bHasPendingArenaRequest = false;
+	bool bUseListenStageBootstrapForAck = false;
 	uint32 PendingGameplayGeneration = 0;
 	uint32 PendingArenaReconnectRequestId = 0;
 	double ClientGameplayReloadStartedAt = 0.0;

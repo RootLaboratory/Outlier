@@ -112,6 +112,9 @@ public:
 	void ClientPrepareForMatch();
 
 	UFUNCTION(Client, Reliable)
+	void ClientSetListenGuestArenaPreload(const FGuid& MatchId, bool bStart);
+
+	UFUNCTION(Client, Reliable)
 	void ClientHandoffToArena(const FString& ArenaUrl);
 
 	UFUNCTION(BlueprintCallable)

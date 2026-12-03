@@ -133,6 +133,7 @@ void UOutlierArenaSubsystem::PreloadInitiallyRequestedLevelMusic()
 
 void UOutlierArenaSubsystem::Deinitialize()
 {
+	EndInitialListenStreamingPriority();
 	bDeathDebrisReleased = true;
 	ClearDeathDebris();
 	ReservedGameplayGeneration = 0;
@@ -213,6 +214,7 @@ void UOutlierArenaSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (ArenaLevel.IsNull())
 	{
 		UE_LOG(LogTemp, Error, TEXT("[ArenaLevels] Configure ArenaLevel in Outlier Arena settings"));
+		MarkListenArenaLoadFailed();
 		return;
 	}
 
@@ -333,7 +335,7 @@ bool UOutlierArenaSubsystem::ResolvePersistentGameplayLevels()
 }
 
 ULevelStreamingDynamic* UOutlierArenaSubsystem::LoadLevelInstance(
-	const TSoftObjectPtr<UWorld>& Map, const FString& InstanceName)
+	const TSoftObjectPtr<UWorld>& Map, const FString& InstanceName, bool bMakeVisible, bool bStartLoaded)
 {
 	UWorld* World = GetWorld();
 	if (!World || Map.IsNull())
@@ -341,11 +343,13 @@ ULevelStreamingDynamic* UOutlierArenaSubsystem::LoadLevelInstance(
 		return nullptr;
 	}
 	// 인스턴스 이름이 붙기 전 원본 맵으로 조회하고, 실제 레벨 요청보다 먼저 음원 로드를 시작한다.
-	const uint64 MusicRequest = RequestLevelMusicPreload(Map);
+	const uint64 MusicRequest = bStartLoaded ? RequestLevelMusicPreload(Map) : 0;
 	bool bSuccess = false;
-	ULevelStreamingDynamic* Level = ULevelStreamingDynamic::LoadLevelInstanceBySoftObjectPtr(
-		World, Map, Arena.InstanceTransform.GetLocation(),
-		Arena.InstanceTransform.GetRotation().Rotator(), bSuccess, InstanceName);
+	ULevelStreamingDynamic::FLoadLevelInstanceParams Params(
+		World, Map.ToSoftObjectPath().GetLongPackageName(), Arena.InstanceTransform);
+	Params.OptionalLevelNameOverride = &InstanceName;
+	Params.bInitiallyVisible = bMakeVisible;
+	ULevelStreamingDynamic* Level = ULevelStreamingDynamic::LoadLevelInstance(Params, bSuccess);
 	if (!bSuccess || !Level)
 	{
 		if (UOutlierAudioSubsystem* Audio = CachedAudioSubsystem.Get()) Audio->ReleaseMusicPreload(MusicRequest);
@@ -354,12 +358,12 @@ ULevelStreamingDynamic* UOutlierArenaSubsystem::LoadLevelInstance(
 		return nullptr;
 	}
 	if (MusicRequest != 0) LevelMusicPreloadRequests.Add(Level, MusicRequest);
-	Level->SetShouldBeLoaded(true);
-	Level->SetShouldBeVisible(true);
+	Level->SetShouldBeLoaded(bStartLoaded);
+	Level->SetShouldBeVisible(bMakeVisible);
 	OUTLIER_LOG(Network, LogTemp, Display,
-		TEXT("[ArenaLoad][%s] Requested instance=%s Map=%s"),
+		TEXT("[ArenaLoad][%s] Requested instance=%s Map=%s Visible=%d Load=%d"),
 		GetArenaReloadRole(World), *Level->GetWorldAssetPackageName(),
-		*Map.ToSoftObjectPath().GetLongPackageName());
+		*Map.ToSoftObjectPath().GetLongPackageName(), bMakeVisible ? 1 : 0, bStartLoaded ? 1 : 0);
 	return Level;
 }
 
@@ -375,17 +379,31 @@ void UOutlierArenaSubsystem::PreloadArena()
 	}
 	Arena = FOutlierArenaInstance();
 	GameplaySublevels.Reset();
+	ListenStageByLevel.Reset();
+	bListenStageRequested[3] = false;
+	bListenStageRequested[4] = false;
+	bListenInitialContentAnnounced = false;
+	bListenBackgroundFailureAnnounced = false;
 	bGameplayLevelsResolved = false;
 	Arena.InstanceTransform = FTransform::Identity;
-	Arena.StreamingLevel = LoadLevelInstance(ArenaLevel, TEXT("OutlierArena"));
+	InitialLoadStartTime = FPlatformTime::Seconds();
+	if (GetWorld()->GetNetMode() == NM_ListenServer && !bListenArenaInitialReady && !bListenArenaLoadFailed)
+	{
+		BeginInitialListenStreamingPriority();
+	}
+	Arena.StreamingLevel = LoadLevelInstance(
+		ArenaLevel, TEXT("OutlierArena"), !ListenGuestPreloadMatchId.IsValid());
 	bArenaShownBroadcast = false;
 	bInitialGameplayLevelsRequested = false;
 	bInitialLoadStallLogged = false;
-	InitialLoadStartTime = FPlatformTime::Seconds();
+	if (!Arena.StreamingLevel)
+	{
+		MarkListenArenaLoadFailed();
+	}
 	EnsureArenaPollTicker();
 }
 
-bool UOutlierArenaSubsystem::CreateListenGameplayLevels()
+bool UOutlierArenaSubsystem::CreateListenGameplayLevels(bool bMakeVisible)
 {
 	if (!GetWorld() || !Arena.StreamingLevel || GameplayStreamingLevels.Num() != 0)
 	{
@@ -396,6 +414,12 @@ bool UOutlierArenaSubsystem::CreateListenGameplayLevels()
 	const UWorld* ArenaMap = GetArenaWorld();
 	if (!ArenaMap || ArenaMap->GetStreamingLevels().IsEmpty())
 	{
+		if (!bMakeVisible)
+		{
+			// 숨김 로드에서 목록을 얻지 못하면 입장 시 기존 경로가 목록을 다시 확인한다.
+			bInitialGameplayLevelsRequested = true;
+			return true;
+		}
 		ArenaMap = ArenaLevel.LoadSynchronous();
 	}
 	if (!ResolveGameplaySublevels(ArenaMap))
@@ -403,10 +427,19 @@ bool UOutlierArenaSubsystem::CreateListenGameplayLevels()
 		bInitialGameplayLevelsRequested = true;
 		return false;
 	}
+
+	const bool bStageHost = GetWorld()->GetNetMode() == NM_ListenServer && !bListenArenaInitialReady;
+	if (bStageHost || bListenGuestUsesStageBootstrap)
+	{
+		ResolveListenStages(*GetDefault<UOutlierArenaSettings>());
+	}
 	for (int32 Index = 0; Index < GameplaySublevels.Num(); ++Index)
 	{
 		const FString Name = FString::Printf(TEXT("OutlierGameplay%02d"), Index + 1);
-		ULevelStreamingDynamic* Level = LoadLevelInstance(GameplaySublevels[Index], Name);
+		// 등록 순서를 보존해야 호스트와 게스트가 같은 네트워크 인스턴스 이름을 쓴다.
+		const bool bDeferred = UsesListenStageBootstrap() && ListenStageByLevel[Index] > 2;
+		ULevelStreamingDynamic* Level = LoadLevelInstance(
+			GameplaySublevels[Index], Name, bMakeVisible && !bDeferred, !bDeferred);
 		if (!Level)
 		{
 			for (ULevelStreaming* Created : GameplayStreamingLevels)
@@ -415,8 +448,10 @@ bool UOutlierArenaSubsystem::CreateListenGameplayLevels()
 				Created->SetShouldBeVisible(false);
 				Created->SetShouldBeLoaded(false);
 				Created->SetIsRequestingUnloadAndRemoval(true);
+				ReleasingLevels.Add(Created);
 			}
 			GameplayStreamingLevels.Reset();
+			ListenStageByLevel.Reset();
 			bInitialGameplayLevelsRequested = true; // 틱마다 같은 이름의 인스턴스를 중복 생성하지 않는다.
 			return false;
 		}
@@ -426,7 +461,77 @@ bool UOutlierArenaSubsystem::CreateListenGameplayLevels()
 	return true;
 }
 
-void UOutlierArenaSubsystem::EnsureArenaLoaded()
+void UOutlierArenaSubsystem::ResolveListenStages(const UOutlierArenaSettings& Settings)
+{
+	ListenStageByLevel.Reset();
+	if (Settings.ListenStageMaps.Num() != 4 || GameplaySublevels.Num() != 8)
+	{
+		return;
+	}
+	TSet<int32> ConfiguredStages;
+	TMap<FString, uint8> StageByPackage;
+	for (const FOutlierListenStageMaps& Maps : Settings.ListenStageMaps)
+	{
+		if (Maps.Stage < 1 || Maps.Stage > 4 || ConfiguredStages.Contains(Maps.Stage))
+		{
+			return;
+		}
+		ConfiguredStages.Add(Maps.Stage);
+		for (FSoftObjectPath Map : {Maps.Environment.ToSoftObjectPath(), Maps.Gameplay.ToSoftObjectPath()})
+		{
+			Map.FixupCoreRedirects();
+			const FString Package = Map.GetLongPackageName();
+			if (Package.IsEmpty() || StageByPackage.Contains(Package))
+			{
+				return;
+			}
+			StageByPackage.Add(Package, static_cast<uint8>(Maps.Stage));
+		}
+	}
+
+	// 에셋 설정이 실제 스트리밍 목록 전체와 맞을 때만 첫 입장 조건을 줄인다.
+	TArray<uint8> ResolvedStages;
+	for (const TSoftObjectPtr<UWorld>& Map : GameplaySublevels)
+	{
+		const uint8* Stage = StageByPackage.Find(Map.ToSoftObjectPath().GetLongPackageName());
+		if (!Stage)
+		{
+			return;
+		}
+		ResolvedStages.Add(*Stage);
+	}
+	ListenStageByLevel = MoveTemp(ResolvedStages);
+}
+
+void UOutlierArenaSubsystem::BeginInitialListenStreamingPriority()
+{
+	AWorldSettings* WorldSettings = GetWorld()->GetWorldSettings(false, false);
+	if (WorldSettings && !WorldSettings->bHighPriorityLoadingLocal)
+	{
+		// 타이틀 월드의 첫 로딩 동안 엔진이 비동기 로드와 액터 등록에 추가 시간을 쓸 수 있게 한다.
+		// 다른 코드에서 이미 활성화한 우선순위는 이 서브시스템이 해제하지 않는다.
+		WorldSettings->bHighPriorityLoadingLocal = true;
+		bOwnsInitialListenStreamingPriority = true;
+	}
+}
+
+void UOutlierArenaSubsystem::EndInitialListenStreamingPriority()
+{
+	if (!bOwnsInitialListenStreamingPriority)
+	{
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (AWorldSettings* WorldSettings = World->GetWorldSettings(false, false))
+		{
+			WorldSettings->bHighPriorityLoadingLocal = false;
+		}
+	}
+	bOwnsInitialListenStreamingPriority = false;
+}
+
+void UOutlierArenaSubsystem::EnsureArenaLoaded(const FGuid& MatchId, bool bUseStageBootstrap)
 {
 	bDeathDebrisReleased = false;
 	if (AOutlierGameMode::IsDirectPairTestWorld(GetWorld()))
@@ -449,6 +554,34 @@ void UOutlierArenaSubsystem::EnsureArenaLoaded()
 		EnsureArenaPollTicker();
 		return;
 	}
+	if (MatchId.IsValid())
+	{
+		bListenGuestUsesStageBootstrap = bUseStageBootstrap;
+	}
+	if (ListenGuestPreloadMatchId.IsValid())
+	{
+		if (ListenGuestPreloadMatchId != MatchId || HasInitialStreamingFailure(!bListenGuestUsesStageBootstrap))
+		{
+			DiscardListenGuestArenaPreload();
+		}
+		else
+		{
+			// 게임플레이 컨트롤러의 입장 요청이 같은 매치의 숨김 인스턴스를 표시한다.
+			OUTLIER_LOG(Network, LogTemp, Display, TEXT("[ArenaLoad][Client] Reuse hidden preload MatchId=%s"),
+				*MatchId.ToString());
+			ListenGuestPreloadMatchId.Invalidate();
+			bListenGuestPreloadAdmitted = true;
+			InitialLoadStartTime = FPlatformTime::Seconds();
+			bInitialGameplayLevelsRequested = !GameplayStreamingLevels.IsEmpty();
+			ShowListenGuestPreloadedLevels(bListenGuestUsesStageBootstrap);
+		}
+	}
+	if (!ReleasingLevels.IsEmpty() && !Arena.StreamingLevel)
+	{
+		bPreloadAfterRelease = true;
+		EnsureArenaPollTicker();
+		return;
+	}
 	if (!Arena.StreamingLevel)
 	{
 		PreloadArena();
@@ -462,10 +595,72 @@ void UOutlierArenaSubsystem::EnsureArenaLoaded()
 	}
 }
 
-FOutlierArenaInstance* UOutlierArenaSubsystem::AcquireArena()
+void UOutlierArenaSubsystem::ShowListenGuestPreloadedLevels(bool bUseStageBootstrap)
+{
+	if (!bUseStageBootstrap || !UsesListenStageBootstrap())
+	{
+		// 이어하기는 숨김 선로딩에서 보류한 Stage까지 요청해야 전체 준비 ACK를 보낼 수 있다.
+		ListenStageByLevel.Reset();
+		RequestGameplayLevelsLoaded(true);
+		return;
+	}
+	for (int32 Index = 0; Index < GameplayStreamingLevels.Num(); ++Index)
+	{
+		if (ListenStageByLevel[Index] <= 2)
+		{
+			GameplayStreamingLevels[Index]->SetShouldBeVisible(true);
+		}
+	}
+}
+
+void UOutlierArenaSubsystem::SetListenGuestArenaPreload(const FGuid& MatchId, bool bStart)
+{
+	UWorld* World = GetWorld();
+	if (!MatchId.IsValid() || !World || World->GetNetMode() != NM_Client || ArenaLevel.IsNull()
+		|| IsPersistentArenaWorld() || AOutlierGameMode::IsDirectPairTestWorld(World))
+	{
+		return;
+	}
+	if (!bStart)
+	{
+		if (ListenGuestPreloadMatchId == MatchId)
+		{
+			DiscardListenGuestArenaPreload();
+		}
+		return;
+	}
+	if (ListenGuestPreloadMatchId == MatchId || bPreloadAfterRelease
+		|| (Arena.StreamingLevel && !ListenGuestPreloadMatchId.IsValid()))
+	{
+		return;
+	}
+	if (ListenGuestPreloadMatchId.IsValid())
+	{
+		DiscardListenGuestArenaPreload();
+	}
+	ListenGuestPreloadMatchId = MatchId;
+	// 숨김 선로딩은 초기 Stage부터 시작하고, 입장 RPC가 이어하기의 전체 준비 여부를 확정한다.
+	bListenGuestUsesStageBootstrap = true;
+	OUTLIER_LOG(Network, LogTemp, Display, TEXT("[ArenaLoad][Client] Begin hidden preload MatchId=%s"),
+		*MatchId.ToString());
+	if (ReleasingLevels.IsEmpty())
+	{
+		PreloadArena();
+	}
+	EnsureArenaPollTicker();
+}
+
+void UOutlierArenaSubsystem::DiscardListenGuestArenaPreload()
+{
+	ListenGuestPreloadMatchId.Invalidate();
+	bListenGuestPreloadAdmitted = false;
+	QueueArenaInstancesForRemoval();
+}
+
+FOutlierArenaInstance* UOutlierArenaSubsystem::AcquireArena(bool bRequireFullContent)
 {
 	RefreshArenaReadyState();
-	if (Arena.bInUse || !Arena.bReady)
+	if (Arena.bInUse || !(bRequireFullContent ? Arena.bReady : IsArenaStartContentReady()))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[ArenaLevels] AcquireArena rejected: content not ready or busy"));
 		return nullptr;
@@ -475,9 +670,29 @@ FOutlierArenaInstance* UOutlierArenaSubsystem::AcquireArena()
 	return &Arena;
 }
 
+EOutlierListenArenaAdmission UOutlierArenaSubsystem::GetListenArenaAdmission(bool bRequireFullContent) const
+{
+	if (Arena.bInUse || bPreloadAfterRelease || PendingGameplayReload.IsSet())
+	{
+		return EOutlierListenArenaAdmission::Busy;
+	}
+	if (Arena.bReady || (!bRequireFullContent && IsArenaStartContentReady()))
+	{
+		return EOutlierListenArenaAdmission::Ready;
+	}
+	if (bListenArenaLoadFailed || (bRequireFullContent && bListenInitialContentAnnounced && HasInitialStreamingFailure()))
+	{
+		return EOutlierListenArenaAdmission::Failed;
+	}
+	return bListenArenaInitialReady && !UsesListenStageBootstrap()
+		? EOutlierListenArenaAdmission::Busy : EOutlierListenArenaAdmission::Loading;
+}
+
 void UOutlierArenaSubsystem::ReleaseArena()
 {
+	PriorityListenStage = 0;
 	bDeathDebrisReleased = true;
+	EndInitialListenStreamingPriority();
 	ClearDeathDebris();
 	ClearLevelMusicPreloads();
 	ReservedGameplayGeneration = 0;
@@ -492,10 +707,16 @@ void UOutlierArenaSubsystem::ReleaseArena()
 	Arena.bReady = false;
 	bArenaShownBroadcast = false;
 	bPreloadAfterRelease = true;
+	QueueArenaInstancesForRemoval();
+}
+
+void UOutlierArenaSubsystem::QueueArenaInstancesForRemoval()
+{
 	for (ULevelStreaming* Level : GameplayStreamingLevels)
 	{
 		if (Level)
 		{
+			ReleaseLevelMusicPreload(Level);
 			Level->SetShouldBeVisible(false);
 			Level->SetShouldBeLoaded(false);
 			Level->SetIsRequestingUnloadAndRemoval(true);
@@ -503,11 +724,15 @@ void UOutlierArenaSubsystem::ReleaseArena()
 		}
 	}
 	GameplayStreamingLevels.Reset();
-	Arena.StreamingLevel->SetShouldBeVisible(false);
-	Arena.StreamingLevel->SetShouldBeLoaded(false);
-	Arena.StreamingLevel->SetIsRequestingUnloadAndRemoval(true);
-	ReleasingLevels.Add(Arena.StreamingLevel);
-	Arena.StreamingLevel = nullptr;
+	if (Arena.StreamingLevel)
+	{
+		ReleaseLevelMusicPreload(Arena.StreamingLevel);
+		Arena.StreamingLevel->SetShouldBeVisible(false);
+		Arena.StreamingLevel->SetShouldBeLoaded(false);
+		Arena.StreamingLevel->SetIsRequestingUnloadAndRemoval(true);
+		ReleasingLevels.Add(Arena.StreamingLevel);
+		Arena.StreamingLevel = nullptr;
+	}
 	EnsureArenaPollTicker();
 }
 
@@ -589,6 +814,122 @@ bool UOutlierArenaSubsystem::IsGameplayReloadBootstrapReady() const
 bool UOutlierArenaSubsystem::IsArenaContentReady() const
 {
 	return Arena.bReady && IsGameplayLevelsReady();
+}
+
+bool UOutlierArenaSubsystem::IsListenStageReady(uint8 Stage) const
+{
+	if (ListenStageByLevel.Num() != GameplayStreamingLevels.Num())
+	{
+		return false;
+	}
+	bool bFoundStage = false;
+	for (int32 Index = 0; Index < ListenStageByLevel.Num(); ++Index)
+	{
+		if (ListenStageByLevel[Index] == Stage)
+		{
+			bFoundStage = true;
+			if (!IsGameplayLevelShown(GameplayStreamingLevels[Index]))
+			{
+				return false;
+			}
+		}
+	}
+	return bFoundStage;
+}
+
+bool UOutlierArenaSubsystem::IsArenaStartContentReady() const
+{
+	if (!UsesListenStageBootstrap())
+	{
+		return IsArenaContentReady();
+	}
+	return !bPreloadAfterRelease && !PendingGameplayReload.IsSet()
+		&& IsGameplayLevelShown(Arena.StreamingLevel)
+		&& IsListenStageReady(1) && IsListenStageReady(2);
+}
+
+bool UOutlierArenaSubsystem::IsArenaDestinationStageReady(const AActor* Destination) const
+{
+	if (!UsesListenStageBootstrap())
+	{
+		return true;
+	}
+	if (!IsValid(Destination) || !IsArenaStartContentReady())
+	{
+		return false;
+	}
+	for (int32 Index = 0; Index < GameplayStreamingLevels.Num(); ++Index)
+	{
+		const ULevelStreaming* Level = GameplayStreamingLevels[Index];
+		if (Level && Level->GetLoadedLevel() == Destination->GetLevel())
+		{
+			return IsListenStageReady(ListenStageByLevel[Index]);
+		}
+	}
+	return true;
+}
+
+void UOutlierArenaSubsystem::PrioritizeListenStage(uint8 Stage)
+{
+	if (Stage == 3 || Stage == 4)
+	{
+		PriorityListenStage = Stage;
+	}
+}
+
+void UOutlierArenaSubsystem::RequestListenStage(uint8 Stage)
+{
+	bListenStageRequested[Stage] = true;
+	for (int32 Index = 0; Index < ListenStageByLevel.Num(); ++Index)
+	{
+		if (ListenStageByLevel[Index] == Stage)
+		{
+			ULevelStreaming* Level = GameplayStreamingLevels[Index];
+			SetLevelMusicPreload(Level, GameplaySublevels[Index], true);
+			Level->SetShouldBeLoaded(true);
+			Level->SetShouldBeVisible(true);
+		}
+	}
+	OUTLIER_LOG(Network, LogTemp, Display, TEXT("[ArenaLoad][%s] BackgroundStageRequested Stage=%u"),
+		GetArenaReloadRole(GetWorld()), Stage);
+}
+
+void UOutlierArenaSubsystem::RequestNextListenStage()
+{
+	if (!bListenInitialContentAnnounced || bPreloadAfterRelease || PendingGameplayReload.IsSet()
+		|| ListenStageByLevel.Num() != GameplayStreamingLevels.Num())
+	{
+		return;
+	}
+	if (PriorityListenStage != 0 && !bListenStageRequested[PriorityListenStage])
+	{
+		RequestListenStage(PriorityListenStage);
+		return;
+	}
+	const bool bFailed = HasInitialStreamingFailure();
+	if (bFailed && !bListenBackgroundFailureAnnounced)
+	{
+		bListenBackgroundFailureAnnounced = true;
+		// 전체 준비로 대기하던 이어하기도 실패한 레벨을 확인할 수 있게 다시 평가한다.
+		OnListenBackgroundLoadFailed.Broadcast();
+	}
+	// 먼저 요청한 Stage의 표시가 끝난 뒤 다음 Stage를 요청한다.
+	constexpr uint8 BackgroundStages[] = {3, 4};
+	for (uint8 Stage : BackgroundStages)
+	{
+		if (bListenStageRequested[Stage] && !IsListenStageReady(Stage) && !bFailed)
+		{
+			return;
+		}
+	}
+	for (uint8 Stage : BackgroundStages)
+	{
+		if (!bListenStageRequested[Stage])
+		{
+			RequestListenStage(Stage);
+			return;
+		}
+	}
 }
 
 FGameOverStreamingStatus UOutlierArenaSubsystem::GetGameOverStreamingStatus(
@@ -729,16 +1070,51 @@ void UOutlierArenaSubsystem::RefreshArenaReadyState()
 		: Arena.StreamingLevel && Arena.StreamingLevel->IsLevelLoaded()
 			&& Arena.StreamingLevel->IsLevelVisible() && Arena.StreamingLevel->GetLoadedLevel();
 	Arena.bReady = bStaticReady && AreGameplayLevelsShown();
+	if (UsesListenStageBootstrap() && !bListenInitialContentAnnounced && IsArenaStartContentReady())
+	{
+		bListenInitialContentAnnounced = true;
+		bListenGuestPreloadAdmitted = false;
+		if (GetWorld()->GetNetMode() == NM_ListenServer)
+		{
+			bListenArenaInitialReady = true;
+			EndInitialListenStreamingPriority();
+		}
+		OUTLIER_LOG(Network, LogTemp, Display,
+			TEXT("[ArenaLoad][%s] InitialStagesReady Stages=1,2 ElapsedMs=%.1f"),
+			GetArenaReloadRole(GetWorld()), (FPlatformTime::Seconds() - InitialLoadStartTime) * 1000.0);
+		OnListenInitialContentReady.Broadcast();
+	}
 	if (Arena.bReady && !bArenaShownBroadcast)
 	{
 		bArenaShownBroadcast = true;
+		bListenGuestPreloadAdmitted = false;
+		if (GetWorld()->GetNetMode() == NM_ListenServer)
+		{
+			bListenArenaInitialReady = true;
+		}
+		EndInitialListenStreamingPriority();
 		OUTLIER_LOG(Network, LogTemp, Display,
-			TEXT("[ArenaLoad][%s] Initial content ready Persistent=%s PersistentActors=%d GameplayLevels=%d"),
+			TEXT("[ArenaLoad][%s] Initial content ready Persistent=%s PersistentActors=%d GameplayLevels=%d ElapsedMs=%.1f"),
 			GetArenaReloadRole(GetWorld()), *GetNameSafe(GetArenaLoadedLevel()),
-			CountGameplayActors(GetArenaLoadedLevel()), GameplayStreamingLevels.Num());
+			CountGameplayActors(GetArenaLoadedLevel()), GameplayStreamingLevels.Num(),
+			InitialLoadStartTime > 0.0 ? (FPlatformTime::Seconds() - InitialLoadStartTime) * 1000.0 : 0.0);
 		// LogGameplayLevelState(0, TEXT("InitialReady"));
 		OnArenaShown.Broadcast();
 	}
+}
+
+void UOutlierArenaSubsystem::MarkListenArenaLoadFailed()
+{
+	if (!GetWorld() || GetWorld()->GetNetMode() != NM_ListenServer
+		|| bListenArenaInitialReady || bListenArenaLoadFailed)
+	{
+		return;
+	}
+
+	bListenArenaLoadFailed = true;
+	EndInitialListenStreamingPriority();
+	UE_LOG(LogTemp, Error, TEXT("[ArenaLevels] Listen initial load failed: %s"), *BuildGameplayReloadDiagnostic());
+	OnListenArenaLoadFailed.Broadcast();
 }
 
 uint32 UOutlierArenaSubsystem::ReserveGameplayGeneration()
@@ -1331,6 +1707,28 @@ void UOutlierArenaSubsystem::EnsureArenaPollTicker()
 	}
 }
 
+bool UOutlierArenaSubsystem::HasInitialStreamingFailure(bool bRequireFullContent) const
+{
+	if (!Arena.StreamingLevel
+		|| Arena.StreamingLevel->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
+	{
+		return true;
+	}
+	for (int32 Index = 0; Index < GameplayStreamingLevels.Num(); ++Index)
+	{
+		if (!bRequireFullContent && UsesListenStageBootstrap() && ListenStageByLevel[Index] > 2)
+		{
+			continue;
+		}
+		const ULevelStreaming* Level = GameplayStreamingLevels[Index];
+		if (Level && Level->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool UOutlierArenaSubsystem::TickArenaLevels(float DeltaTime)
 {
 	(void)DeltaTime;
@@ -1340,7 +1738,7 @@ bool UOutlierArenaSubsystem::TickArenaLevels(float DeltaTime)
 		return false;
 	}
 
-	if (bPreloadAfterRelease)
+	if (!ReleasingLevels.IsEmpty())
 	{
 		for (const TWeakObjectPtr<ULevelStreaming>& LevelPtr : ReleasingLevels)
 		{
@@ -1352,16 +1750,51 @@ bool UOutlierArenaSubsystem::TickArenaLevels(float DeltaTime)
 			}
 		}
 		ReleasingLevels.Reset();
+	}
+	if (bPreloadAfterRelease || (ListenGuestPreloadMatchId.IsValid() && !Arena.StreamingLevel))
+	{
 		bPreloadAfterRelease = false;
 		PreloadArena();
 	}
 
-	if (!IsPersistentArenaWorld() && Arena.StreamingLevel
-		&& Arena.StreamingLevel->IsLevelVisible() && !bInitialGameplayLevelsRequested)
+	const bool bGuestPreloading = ListenGuestPreloadMatchId.IsValid();
+	const bool bCanRequestGameplayLevels = Arena.StreamingLevel && (bGuestPreloading
+		? Arena.StreamingLevel->IsLevelLoaded() : Arena.StreamingLevel->IsLevelVisible());
+	bool bGameplayRequestFailed = false;
+	if (!IsPersistentArenaWorld() && bCanRequestGameplayLevels && !bInitialGameplayLevelsRequested)
 	{
-		CreateListenGameplayLevels();
+		bGameplayRequestFailed = !CreateListenGameplayLevels(!bGuestPreloading);
+		if (bGameplayRequestFailed)
+		{
+			MarkListenArenaLoadFailed();
+		}
+	}
+	if ((bGuestPreloading || bListenGuestPreloadAdmitted)
+		&& (bGameplayRequestFailed || HasInitialStreamingFailure(!bListenGuestUsesStageBootstrap)))
+	{
+		// 같은 네트워크 인스턴스 이름을 다시 쓰기 전에 기존 스트리밍 객체를 제거한다.
+		bPreloadAfterRelease = bListenGuestPreloadAdmitted;
+		DiscardListenGuestArenaPreload();
+		return true;
+	}
+	if (bGuestPreloading)
+	{
+		return true;
+	}
+	if (!Arena.StreamingLevel && !IsPersistentArenaWorld() && GetWorld()->GetNetMode() == NM_Client)
+	{
+		ArenaPollTickerHandle.Reset();
+		return false;
 	}
 
+	// 대기 시간은 진단용으로만 남기고, 스트리밍이 실패 상태를 반환해야 입장 요청을 종료한다.
+	if (GetWorld()->GetNetMode() == NM_ListenServer && !bListenArenaInitialReady && !bListenArenaLoadFailed)
+	{
+		if (HasInitialStreamingFailure(false))
+		{
+			MarkListenArenaLoadFailed();
+		}
+	}
 	if (PendingGameplayReload.IsSet() && PendingGameplayReload->bUnloadRequested
 		&& PendingGameplayReload->Phase != EOutlierGameplayReloadPhase::Failed)
 	{
@@ -1504,6 +1937,11 @@ bool UOutlierArenaSubsystem::TickArenaLevels(float DeltaTime)
 		}
 	}
 
+	// 최초 준비 알림을 보낸 틱에는 아직 후속 Stage를 요청하지 않는다.
+	if (UsesListenStageBootstrap())
+	{
+		RequestNextListenStage();
+	}
 	RefreshArenaReadyState();
 	if (!Arena.bReady && !PendingGameplayReload.IsSet() && !bPreloadAfterRelease
 		&& !bInitialLoadStallLogged && FPlatformTime::Seconds() - InitialLoadStartTime >= 30.0)

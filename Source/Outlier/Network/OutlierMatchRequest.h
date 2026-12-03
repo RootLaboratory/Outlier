@@ -66,8 +66,9 @@ struct OUTLIER_API FOutlierPendingRolePickMatch
 
 	UPROPERTY()
 	double CreatedTime = 0.0;
-
 	EOutlierPendingMatchSource Source = EOutlierPendingMatchSource::SoloQueue;
+	FGuid MatchId;
+	bool bWaitingForListenArena = false;
 
 	bool Contains(AController* Controller) const
 	{

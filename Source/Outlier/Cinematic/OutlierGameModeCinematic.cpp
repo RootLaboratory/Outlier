@@ -117,7 +117,10 @@ void AOutlierGameMode::TryStartInitialIntro()
 		|| !InitialIntroPreparedPlayers.Contains(InitialIntroShooter)
 		|| !InitialIntroPreparedPlayers.Contains(InitialIntroPartner)) return;
 	const UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
-	if (!Arena || !Arena->IsArenaContentReady()) return;
+	if (!Arena || !Arena->IsArenaStartContentReady())
+	{
+		return;
+	}
 	if (IsArenaWorkerProcess() && (!bArenaWorkerPairStarted
 		|| !ArenaWorkerReadyPlayers.Contains(ArenaWorkerShooterController)
 		|| !ArenaWorkerReadyPlayers.Contains(ArenaWorkerPartnerController))) return;
@@ -143,7 +146,10 @@ void AOutlierGameMode::TryFinishInitialIntro()
 		|| !InitialIntroReadyPlayers.Contains(InitialIntroShooter)
 		|| !InitialIntroReadyPlayers.Contains(InitialIntroPartner)) return;
 	const UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
-	if (!Arena || !Arena->IsArenaContentReady()) return;
+	if (!Arena || !Arena->IsArenaStartContentReady())
+	{
+		return;
+	}
 
 	bPendingInitialIntro = false;
 	OUTLIER_LOG(World, LogTemp, Display, TEXT("[Cinematic] Both clients restored. Completing Intro=%s"), *InitialIntroId.ToString());

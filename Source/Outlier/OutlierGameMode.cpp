@@ -1487,7 +1487,9 @@ bool AOutlierGameMode::IsPairGameplayReady() const
 {
 	const UOutlierArenaSubsystem* Arena = GetWorld()
 		? GetWorld()->GetSubsystem<UOutlierArenaSubsystem>() : nullptr;
-	if (!HasAuthority() || !Arena || !Arena->IsGameplayLevelsReady()
+	const bool bGameplayReady = Arena && (Arena->UsesListenStageBootstrap()
+		? Arena->IsArenaStartContentReady() : Arena->IsGameplayLevelsReady());
+	if (!HasAuthority() || !bGameplayReady
 		|| ActiveMatchPairId == INDEX_NONE || bPendingInitialSaveRestore || bArenaReloadInProgress
 		|| bPendingInitialIntro
 		|| bListenGuestDisconnected || bListenHostReturnRequested || bArenaWorkerMatchCompleting
@@ -2550,6 +2552,21 @@ bool AOutlierGameMode::RequestPresetRespawn(AController* Requester, FName StageI
 		return false;
 	}
 
+	if (UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
+		Arena && Arena->UsesListenStageBootstrap() && !Arena->IsGameplayLevelsReady())
+	{
+		if (StageId == OutlierPresetStageIds::Level3)
+		{
+			Arena->PrioritizeListenStage(3);
+		}
+		else if (StageId == OutlierPresetStageIds::Level4)
+		{
+			Arena->PrioritizeListenStage(4);
+		}
+		// 아직 등록되지 않은 목적지에서 기본 스폰으로 떨어지지 않도록 리로드 사전 검증을 기다린다.
+		return false;
+	}
+
 	const int32 PairId = TriggeringPS->GetPairId();
 	AOutlierPlayerState* ShooterPS = TriggeringPS->IsShooterPlayer()
 		? TriggeringPS
@@ -2578,7 +2595,8 @@ bool AOutlierGameMode::RequestPresetRespawn(AController* Requester, FName StageI
 		MoveTemp(BeforeReload), {}, StageId);
 }
 
-void AOutlierGameMode::StartMatchedPair(AController* FirstController, AController* SecondController, int32 PairId, EOutlierPlayerRole FirstRole, EOutlierPlayerRole SecondRole)
+void AOutlierGameMode::StartMatchedPair(AController* FirstController, AController* SecondController,
+	int32 PairId, EOutlierPlayerRole FirstRole, EOutlierPlayerRole SecondRole, const FGuid& MatchId)
 {
 	if (!FirstController || !SecondController)
 	{
@@ -2963,8 +2981,8 @@ void AOutlierGameMode::StartMatchedPair(AController* FirstController, AControlle
 			}
 		}
 	}
-	PossessMatchedPawn(NewShooterPC, Shooter, ShooterSpawn.GetLocation());
-	PossessMatchedPawn(NewPartnerPC, Partner, PartnerSpawn.GetLocation());
+	PossessMatchedPawn(NewShooterPC, Shooter, ShooterSpawn.GetLocation(), MatchId);
+	PossessMatchedPawn(NewPartnerPC, Partner, PartnerSpawn.GetLocation(), MatchId);
 	TryStartInitialSaveRestore();
 
 	if (!bResuming && NewShooterPC && NewPartnerPC && Shooter && Partner)
@@ -3222,7 +3240,7 @@ bool AOutlierGameMode::HandleExplicitPlayerLeave(
 void AOutlierGameMode::PossessMatchedPawn(
 	APlayerController* PlayerController,
 	APawn* Pawn,
-	const FVector& SpawnLocation)
+	const FVector& SpawnLocation, const FGuid& MatchId)
 {
 	if (!PlayerController || !Pawn)
 	{
@@ -3252,8 +3270,17 @@ void AOutlierGameMode::PossessMatchedPawn(
 	{
 		// Possess 전이라 클라는 아직 자기 Pawn 위치를 모른다. 서버가 이미 계산해둔
 		// 실제 스폰 위치를 같이 넘겨서, 클라가 레벨 액터를 추측해서 찾지 않게 한다.
-		FirstPersonController->ClientArenaLoad(SpawnLocation, 0,
-			GetWorld()->GetSubsystem<UOutlierArenaSubsystem>()->GetGameplayGeneration());
+		const UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
+		const uint32 Generation = Arena->GetGameplayGeneration();
+		if (GetNetMode() == NM_ListenServer && MatchId.IsValid())
+		{
+			const bool bUseStageBootstrap = Arena->UsesListenStageBootstrap() && !ActiveMatchSaveContext.bContinue;
+			FirstPersonController->ClientAdmitListenArena(SpawnLocation, Generation, MatchId, bUseStageBootstrap);
+		}
+		else
+		{
+			FirstPersonController->ClientArenaLoad(SpawnLocation, 0, Generation);
+		}
 	}
 }
 

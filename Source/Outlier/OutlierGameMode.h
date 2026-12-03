@@ -184,7 +184,8 @@ public:
 		AController* SecondController,
 		int32 PairId,
 		EOutlierPlayerRole FirstRole,
-		EOutlierPlayerRole SecondRole);
+		EOutlierPlayerRole SecondRole,
+		const FGuid& MatchId = FGuid());
 	void SetMatchSaveContext(const FOutlierMatchSaveContext& Context)
 	{
 		ActiveMatchSaveContext = Context;
@@ -542,7 +543,8 @@ private:
 	void ScheduleArenaWorkerGameplayStart();
 	bool HandleArenaWorkerGameplayStartTick(float DeltaTime);
 	void StartArenaWorkerGameplay();
-	void PossessMatchedPawn(APlayerController* PlayerController, APawn* Pawn, const FVector& SpawnLocation);
+	void PossessMatchedPawn(APlayerController* PlayerController, APawn* Pawn, const FVector& SpawnLocation,
+		const FGuid& MatchId);
 	void TryScheduleArenaWorkerAutoComplete();
 	void HandleArenaWorkerAutoComplete();
 	void RequestArenaWorkerExit();
