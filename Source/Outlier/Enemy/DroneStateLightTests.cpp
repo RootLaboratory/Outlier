@@ -10,7 +10,9 @@
 #include "EngineGlobals.h"
 #include "Engine/World.h"
 #include "GAS/OutlierAbilitySystemComponent.h"
+#include "GAS/Cues/OutlierStunCueNotify.h"
 #include "GameplayTags/OutlierGameplayTags.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "TimerManager.h"
@@ -40,6 +42,22 @@ struct FDroneStateLightTestAccess
 		return !Flight->bMovementFeelInitialized && !Flight->bMeshRotationInitialized
 			&& Flight->CurrentMeshPitch == 0 && Flight->CurrentMeshRoll == 0;
 	}
+	static void SampleStunShake(UVECDroneMovementComponent& Flight, double SecondsAfterStart)
+	{
+		Flight.UpdateStunShake(Flight.StunShakeStartedAt + SecondsAfterStart);
+		Flight.ApplyMeshTilt();
+	}
+	static void BeginStunMovementPresentation(UVECDroneMovementComponent& Flight)
+	{
+		Flight.BeginPlay();
+	}
+	static void SampleStunRecovery(UVECDroneMovementComponent& Flight, double SecondsAfterStop)
+	{
+		Flight.UpdateStunShake(Flight.StunShakeStoppedAt + SecondsAfterStop);
+		Flight.ApplyMeshTilt();
+	}
+	static double GetStunPeriod(const UVECDroneMovementComponent& Flight) { return Flight.StunShakePeriod; }
+	static FVector2D GetStunTilt(const UVECDroneMovementComponent& Flight) { return Flight.StunShakeTilt; }
 	static void ReceiveLocation(AVECDrone& Drone)
 	{
 		Drone.SetRole(ROLE_SimulatedProxy);
@@ -177,6 +195,90 @@ struct FDroneStateLightWorld
 		return Drone;
 	}
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDroneStunShakeTest,
+	"Outlier.Enemy.StunShake.CueTimingAndCleanup", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FDroneStunShakeTest::RunTest(const FString& Parameters)
+{
+	FDroneStateLightWorld Fixture;
+	AVECDrone* Drone = Fixture.Spawn();
+	if (!TestNotNull(TEXT("Drone"), Drone))
+	{
+		return false;
+	}
+	USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr,
+		TEXT("/Game/Characters/Enemy/VECDrone/Meshes/SKM_Drone_Rifle.SKM_Drone_Rifle"));
+	UClass* CueClass = LoadClass<AOutlierStunCueNotify>(nullptr, TEXT("/Game/GameplayCues/GC_Stun.GC_Stun_C"));
+	if (!TestNotNull(TEXT("Production drone mesh"), Mesh) || !TestNotNull(TEXT("Production stun cue"), CueClass))
+	{
+		return false;
+	}
+	Drone->GetMesh()->SetSkeletalMeshAsset(Mesh);
+	UVECDroneMovementComponent& Flight = *Drone->GetVECMovementComponent();
+	// 네이티브 테스트 드론은 전투 데이터 없이 생성한다. 실제 메시 연출 초기화만 실행한다.
+	FDroneStateLightTestAccess::BeginStunMovementPresentation(Flight);
+	AOutlierStunCueNotify* Cue = Fixture.World->SpawnActor<AOutlierStunCueNotify>(CueClass);
+	if (!TestNotNull(TEXT("Stun cue instance"), Cue))
+	{
+		return false;
+	}
+	FGameplayCueParameters CueParameters;
+	CueParameters.MatchedTagName = OutlierGameplayTags::Cue::Status::Stun();
+	Cue->HandleGameplayCue(Drone, EGameplayCueEvent::WhileActive, CueParameters);
+	USkeletalMeshComponent* Overlay = Cue->FindComponentByClass<USkeletalMeshComponent>();
+	UMaterialInstanceDynamic* OverlayMaterial = Overlay ? Cast<UMaterialInstanceDynamic>(Overlay->GetMaterial(0)) : nullptr;
+	if (!TestNotNull(TEXT("Production stun overlay"), OverlayMaterial))
+	{
+		return false;
+	}
+
+	const FVector2D FirstTilt = FDroneStateLightTestAccess::GetStunTilt(Flight);
+	const FName AmountParameter(TEXT("StunAmount"));
+	const float FirstAmount = OverlayMaterial->K2_GetScalarParameterValue(AmountParameter);
+	const double Period = FDroneStateLightTestAccess::GetStunPeriod(Flight);
+	TestFalse(TEXT("First pulse immediately tilts the third-person root"), Drone->GetThirdPersonTiltRoot()->GetRelativeRotation().IsNearlyZero());
+	TestTrue(TEXT("First pulse lights the overlay"), FirstAmount > 0.0f);
+	TestTrue(TEXT("Cue supplies a positive period"), Period > 0.0);
+
+	FDroneStateLightTestAccess::SampleStunShake(Flight, Period * 0.5);
+	const FVector2D MidTilt = FDroneStateLightTestAccess::GetStunTilt(Flight);
+	const float MidAmount = OverlayMaterial->K2_GetScalarParameterValue(AmountParameter);
+	TestTrue(TEXT("Tilt and overlay decay together"), MidTilt.Size() < FirstTilt.Size() && MidAmount < FirstAmount);
+	Cue->HandleGameplayCue(Drone, EGameplayCueEvent::WhileActive, CueParameters);
+	TestTrue(TEXT("Repeated activation preserves the current phase"), FDroneStateLightTestAccess::GetStunTilt(Flight).Equals(MidTilt));
+
+	// 화면 밖에서 여러 주기를 건너뛴 경우 마지막 펄스의 위치만 평가한다.
+	FDroneStateLightTestAccess::SampleStunShake(Flight, Period * 3.5);
+	TestTrue(TEXT("Skipped cycles keep tilt and overlay in phase"),
+		FDroneStateLightTestAccess::GetStunTilt(Flight).Equals(MidTilt)
+		&& FMath::IsNearlyEqual(OverlayMaterial->K2_GetScalarParameterValue(AmountParameter), MidAmount));
+	FDroneStateLightTestAccess::SampleStunShake(Flight, Period * 4.001);
+	TestTrue(TEXT("Next pulse restores tilt and overlay together"),
+		FDroneStateLightTestAccess::GetStunTilt(Flight).Size() > MidTilt.Size()
+		&& OverlayMaterial->K2_GetScalarParameterValue(AmountParameter) > MidAmount);
+
+	Flight.ApplyExternalImpactTilt(FVector::RightVector, 1.0f, 15.0f, 8.0f);
+	const FVector2D ReleaseTilt = FDroneStateLightTestAccess::GetStunTilt(Flight);
+	Cue->HandleGameplayCue(Drone, EGameplayCueEvent::Removed, CueParameters);
+	FDroneStateLightTestAccess::SampleStunRecovery(Flight, Period * 0.5);
+	TestTrue(TEXT("Removal lets the remaining stun tilt decay"), FDroneStateLightTestAccess::GetStunTilt(Flight).Size() < ReleaseTilt.Size());
+	FDroneStateLightTestAccess::SampleStunRecovery(Flight, Period * 3.0);
+	TestTrue(TEXT("Removal stops new pulses"), FDroneStateLightTestAccess::GetStunTilt(Flight).IsZero());
+	TestTrue(TEXT("Removing stun preserves the explosion roll"),
+		FMath::IsNearlyEqual(Drone->GetThirdPersonTiltRoot()->GetRelativeRotation().Roll, 15.0));
+
+	AOutlierStunCueNotify* NextCue = Fixture.World->SpawnActor<AOutlierStunCueNotify>(CueClass);
+	if (!TestNotNull(TEXT("Fresh stun cue instance"), NextCue))
+	{
+		return false;
+	}
+	NextCue->HandleGameplayCue(Drone, EGameplayCueEvent::WhileActive, CueParameters);
+	FDroneStateLightTestAccess::SetLease(*Drone, 1, 1, EEnemyPoolState::SpawnPresentation);
+	TestTrue(TEXT("Pool lease change clears stun phase and tilt"),
+		FDroneStateLightTestAccess::GetStunPeriod(Flight) == 0.0 && FDroneStateLightTestAccess::GetStunTilt(Flight).IsZero());
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDronePoolPresentationResetTest,

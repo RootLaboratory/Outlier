@@ -9,6 +9,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/GameStateBase.h"
+#include "GAS/Cues/OutlierStunCueNotify.h"
 #include "HAL/IConsoleManager.h"
 #include "ReferenceSkeleton.h"
 
@@ -16,6 +17,7 @@ namespace
 {
 TAutoConsoleVariable<int32> CVarDroneAimClientDebug(TEXT("outlier.Enemy.AimClientDebug"), 0,
 	TEXT("Client drone aim diagnostics: 0=off, 1=rendered combat gun drones, at most every 0.5s plus phase changes."));
+constexpr float StunShakeReferenceStep = 1.0f / 60.0f;
 }
 
 UVECDroneMovementComponent::UVECDroneMovementComponent()
@@ -171,6 +173,7 @@ bool UVECDroneMovementComponent::CanRunInputMovement() const
 void UVECDroneMovementComponent::ResetPoolMovementPresentation()
 {
 	ResetMovementFeel();
+	ClearStunShake();
 	NoiseFacingTiltWeight = 0.0f;
 	if (AVECDrone* Drone = GetVECDroneOwner())
 	{
@@ -179,6 +182,106 @@ void UVECDroneMovementComponent::ResetPoolMovementPresentation()
 	}
 	// 이동 기록과 함께 화면에 남은 기울기도 즉시 기본 자세로 돌린다.
 	ApplyMeshTilt();
+}
+
+bool UVECDroneMovementComponent::StartStunShake(AOutlierStunCueNotify* Cue, float PulsePeriod,
+	const FVector& LocalDirection, float TiltDegrees, float RecoverySpeed)
+{
+	const AVECDrone* Drone = GetVECDroneOwner();
+	if (!Drone || Drone->IsDead() || Drone->GetNetMode() == NM_DedicatedServer || !IsValid(Cue))
+	{
+		return false;
+	}
+	if (StunShakeCue.Get() == Cue)
+	{
+		return true;
+	}
+
+	StunShakeCue = Cue;
+	StunShakeStartedAt = GetWorld()->GetTimeSeconds();
+	StunShakePeriod = FMath::Max(PulsePeriod, 0.05f);
+	// 폭발의 한 프레임 감쇠를 기준으로 삼아, 렌더링을 건너뛰어도 경과 시간만으로 같은 값을 구한다.
+	StunShakeFrameRetention = DecayImpactTilt(1.0f, StunShakeReferenceStep, FMath::Max(RecoverySpeed, 0.1f));
+	StunShakeTiltLimit = FMath::Max(TiltDegrees, 0.0f);
+	StunShakePeakTilt = CalculateLocalImpactTilt(LocalDirection.GetSafeNormal(), StunShakeTiltLimit);
+	UpdateStunShake(StunShakeStartedAt);
+	ApplyMeshTilt();
+	return true;
+}
+
+void UVECDroneMovementComponent::StopStunShake(const AOutlierStunCueNotify* Cue)
+{
+	if (StunShakeCue.Get() != Cue)
+	{
+		return;
+	}
+
+	// 해제 프레임의 메시 자세부터 감쇠하고, 이후 주기의 새 충격은 발생시키지 않는다.
+	StunShakeCue.Reset();
+	StunShakePeriod = 0.0f;
+	StunShakeStoppedAt = GetWorld()->GetTimeSeconds();
+	StunShakePeakTilt = StunShakeTilt;
+}
+
+void UVECDroneMovementComponent::ClearStunShake()
+{
+	const bool bHadTilt = !StunShakeTilt.IsZero();
+	StunShakeCue.Reset();
+	StunShakePeriod = 0.0f;
+	StunShakeStartedAt = 0.0;
+	StunShakeStoppedAt = 0.0;
+	StunShakePeakTilt = FVector2D::ZeroVector;
+	StunShakeTilt = FVector2D::ZeroVector;
+	StunShakeFrameRetention = 0.0f;
+	StunShakeTiltLimit = 0.0f;
+	if (bHadTilt)
+	{
+		ApplyMeshTilt();
+	}
+}
+
+void UVECDroneMovementComponent::UpdateStunShake(double Now)
+{
+	if (StunShakePeriod > 0.0f)
+	{
+		AOutlierStunCueNotify* Cue = StunShakeCue.Get();
+		if (!Cue)
+		{
+			ClearStunShake();
+			return;
+		}
+
+		// 절대 경과 시간에서 이번 펄스의 감쇠량을 구해 화면 밖에서 놓친 충격을 재생하지 않는다.
+		const double PulseAge = FMath::Fmod(FMath::Max(Now - StunShakeStartedAt, 0.0),
+			static_cast<double>(StunShakePeriod));
+		const float Strength = static_cast<float>(FMath::Pow(StunShakeFrameRetention, PulseAge / StunShakeReferenceStep));
+		StunShakeTilt = StunShakePeakTilt * Strength;
+		Cue->UpdateDroneElectricPulse(Strength);
+		return;
+	}
+
+	const double RecoveryFrames = FMath::Max(Now - StunShakeStoppedAt, 0.0) / StunShakeReferenceStep;
+	StunShakeTilt = StunShakePeakTilt * FMath::Pow(StunShakeFrameRetention, RecoveryFrames);
+	if (StunShakeTilt.IsNearlyZero(0.01))
+	{
+		ClearStunShake();
+	}
+}
+
+FVector2D UVECDroneMovementComponent::GetMeshImpactTilt() const
+{
+	const FVector2D ExplosionTilt = Super::GetMeshImpactTilt();
+	if (StunShakeTilt.IsZero())
+	{
+		return ExplosionTilt;
+	}
+
+	// 폭발이 이미 더 큰 기울기를 만들었다면 스턴 때문에 기존 폭발 각도가 잘리지 않게 한다.
+	const double PitchLimit = FMath::Max(FMath::Abs(ExplosionTilt.X), static_cast<double>(StunShakeTiltLimit));
+	const double RollLimit = FMath::Max(FMath::Abs(ExplosionTilt.Y), static_cast<double>(StunShakeTiltLimit));
+	return FVector2D(
+		FMath::Clamp(ExplosionTilt.X + StunShakeTilt.X, -PitchLimit, PitchLimit),
+		FMath::Clamp(ExplosionTilt.Y + StunShakeTilt.Y, -RollLimit, RollLimit));
 }
 
 bool UVECDroneMovementComponent::ShouldUpdateMovementFeel() const
@@ -231,6 +334,10 @@ void UVECDroneMovementComponent::OnAfterInputMovement(float DeltaTime)
 
 	if (ShouldUpdateMovementFeel())
 	{
+		if (StunShakePeriod > 0.0f || !StunShakeTilt.IsZero())
+		{
+			UpdateStunShake(GetWorld()->GetTimeSeconds());
+		}
 		UpdateAIFacingPitch(DeltaTime);
 	}
 }

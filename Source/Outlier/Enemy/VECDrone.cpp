@@ -200,6 +200,10 @@ void AVECDrone::InitializeStateSpotLight()
 void AVECDrone::RefreshCombatStatePresentation()
 {
 	Super::RefreshCombatStatePresentation();
+	if (VECMovementComponent && IsDead())
+	{
+		VECMovementComponent->ClearStunShake();
+	}
 	RefreshStateSpotLight();
 	RefreshTeammateOutline();
 }
@@ -531,6 +535,10 @@ void AVECDrone::OnPoolStateApplied(EEnemyPoolState PreviousState)
 	Super::OnPoolStateApplied(PreviousState);
 	if (GetEnemyPoolState() != EEnemyPoolState::CombatActive)
 	{
+		if (VECMovementComponent)
+		{
+			VECMovementComponent->ClearStunShake();
+		}
 		InterruptDamagePresentation(0.0f);
 		NextHitReactionTime = 0.0;
 	}

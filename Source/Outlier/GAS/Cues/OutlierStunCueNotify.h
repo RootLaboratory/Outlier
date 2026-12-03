@@ -6,8 +6,11 @@
 #include "OutlierStunCueNotify.generated.h"
 
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UMeshComponent;
+class UNiagaraComponent;
 class UTexture;
+class UVECDroneMovementComponent;
 
 /**
  * Shared presentation for EMP and weapon stuns.
@@ -22,6 +25,7 @@ class OUTLIER_API AOutlierStunCueNotify : public AGameplayCueNotify_Looping
 
 public:
 	AOutlierStunCueNotify();
+	void UpdateDroneElectricPulse(float Strength);
 
 protected:
 	/** Third-person Character mesh only. Full-mesh translucent layers in array order (last on top). Null entries are skipped. */
@@ -37,6 +41,18 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stun|Overlay")
 	FName StunOverlayTextureParameterName = TEXT("StunTexture");
 
+	UPROPERTY(EditDefaultsOnly, Category = "Stun|Drone Shake", meta = (ClampMin = "0.05", Units = "s"))
+	float DroneShakePeriod = 0.65f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Stun|Drone Shake")
+	FVector DroneShakeLocalDirection = FVector(0.0, 1.0, 0.35);
+
+	UPROPERTY(EditDefaultsOnly, Category = "Stun|Drone Shake", meta = (ClampMin = "0.0", Units = "deg"))
+	float DroneShakeTiltDegrees = 6.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Stun|Drone Shake", meta = (ClampMin = "0.1"))
+	float DroneShakeRecoverySpeed = 9.0f;
+
 	virtual bool WhileActive_Implementation(AActor* Target, const FGameplayCueParameters& Parameters) override;
 	virtual bool OnRemove_Implementation(AActor* Target, const FGameplayCueParameters& Parameters) override;
 	virtual bool Recycle() override;
@@ -46,9 +62,25 @@ protected:
 	virtual void DeriveGameplayCueTagFromAssetName() override;
 
 private:
+	struct FDroneOverlayPulse
+	{
+		TWeakObjectPtr<UMaterialInstanceDynamic> Material;
+		int32 ScalarIndex = INDEX_NONE;
+		float BaseAmount = 0.0f;
+	};
 
 	void ApplyOverlayMaterials(AActor* Target);
 	void RestoreOverlayMaterials();
+	void SetDroneNiagaraRendering(bool bEnabled);
+	void StopDroneShake();
+
+	UFUNCTION()
+	void OnDroneNiagaraFinished(UNiagaraComponent* Niagara);
+
+	TWeakObjectPtr<UVECDroneMovementComponent> ShakingDrone;
+	TArray<FDroneOverlayPulse, TInlineAllocator<2>> DroneOverlayPulses;
+	TArray<TWeakObjectPtr<UNiagaraComponent>, TInlineAllocator<1>> DronePulseSystems;
+	float LastDronePulseStrength = 1.0f;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMeshComponent>> OverlayLayers;

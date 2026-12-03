@@ -312,17 +312,33 @@ void UFlightMovementComponentBase::ApplyExternalImpactTilt(
 		.InverseTransformVectorNoScale(WorldDirection.GetSafeNormal());
 	const float TiltDegrees = FMath::Max(MaxTiltDegrees, 0.0f)
 		* FMath::Clamp(NormalizedStrength, 0.0f, 1.0f);
+	const FVector2D ImpactTilt = CalculateLocalImpactTilt(LocalDirection, TiltDegrees);
 	CurrentImpactMeshPitch = FMath::Clamp(
-		CurrentImpactMeshPitch - LocalDirection.Z * TiltDegrees,
+		CurrentImpactMeshPitch + ImpactTilt.X,
 		-TiltDegrees,
 		TiltDegrees);
 	CurrentImpactMeshRoll = FMath::Clamp(
-		CurrentImpactMeshRoll + LocalDirection.Y * TiltDegrees,
+		CurrentImpactMeshRoll + ImpactTilt.Y,
 		-TiltDegrees,
 		TiltDegrees);
 	ImpactMeshTiltInterpSpeed = FMath::Max(RecoveryInterpSpeed, 0.0f);
 	bExternalImpactTiltActive = true;
 	RefreshTickEnabled();
+}
+
+FVector2D UFlightMovementComponentBase::CalculateLocalImpactTilt(const FVector& LocalDirection, float TiltDegrees)
+{
+	return FVector2D(-LocalDirection.Z * TiltDegrees, LocalDirection.Y * TiltDegrees);
+}
+
+FVector2D UFlightMovementComponentBase::GetMeshImpactTilt() const
+{
+	return FVector2D(CurrentImpactMeshPitch, CurrentImpactMeshRoll);
+}
+
+float UFlightMovementComponentBase::DecayImpactTilt(float Tilt, float DeltaTime, float RecoverySpeed)
+{
+	return FMath::FInterpTo(Tilt, 0.0f, DeltaTime, RecoverySpeed);
 }
 
 void UFlightMovementComponentBase::RefreshTickEnabled()
@@ -550,16 +566,8 @@ void UFlightMovementComponentBase::UpdateMovementFeel(float DeltaTime)
 
 	UpdateInertialTilt(DesiredTarget, Kinematics, DeltaTime);
 	UpdateMeshInertialTilt(Kinematics, DeltaTime);
-	CurrentImpactMeshPitch = FMath::FInterpTo(
-		CurrentImpactMeshPitch,
-		0.0f,
-		DeltaTime,
-		ImpactMeshTiltInterpSpeed);
-	CurrentImpactMeshRoll = FMath::FInterpTo(
-		CurrentImpactMeshRoll,
-		0.0f,
-		DeltaTime,
-		ImpactMeshTiltInterpSpeed);
+	CurrentImpactMeshPitch = DecayImpactTilt(CurrentImpactMeshPitch, DeltaTime, ImpactMeshTiltInterpSpeed);
+	CurrentImpactMeshRoll = DecayImpactTilt(CurrentImpactMeshRoll, DeltaTime, ImpactMeshTiltInterpSpeed);
 	bExternalImpactTiltActive = !FMath::IsNearlyZero(CurrentImpactMeshPitch, 0.05f)
 		|| !FMath::IsNearlyZero(CurrentImpactMeshRoll, 0.05f);
 	ApplyCameraTilt();
@@ -875,14 +883,15 @@ void UFlightMovementComponentBase::ApplyMeshTilt()
 		return;
 	}
 
+	const FVector2D ImpactTilt = GetMeshImpactTilt();
 	const FRotator TargetMeshRot =
 		BaseMeshRelativeRotation +
 		FRotator(
 			ShouldApplyMeshPitchTilt()
-				? CurrentMeshPitch * MeshInertialTiltScale * MeshPitchInertialTiltScale + CurrentImpactMeshPitch
+				? CurrentMeshPitch * MeshInertialTiltScale * MeshPitchInertialTiltScale + ImpactTilt.X
 				: 0.0f,
 			0.0f,
-			CurrentMeshRoll * MeshInertialTiltScale * MeshRollInertialTiltScale + CurrentImpactMeshRoll
+			CurrentMeshRoll * MeshInertialTiltScale * MeshRollInertialTiltScale + ImpactTilt.Y
 		);
 
 	VisualTiltRoot->SetRelativeRotation(TargetMeshRot);
