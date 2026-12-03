@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Styling/SlateTypes.h"
 #include "OutlierPlayerState.h"
 #include "UI/LobbyGuestWidget.h"
 #include "UI/UILayerContextReceiver.h"
@@ -14,7 +15,7 @@
  * 
  */
 
-class UImage;
+class UButton;
 class UTexture2D;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLobbyBackRequested);
@@ -59,14 +60,15 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	TObjectPtr<UWidget> GuestTargetDown;
 
+	// 역할 이미지는 버튼 Style(Normal/Hovered/Pressed)의 Brush로 그린다. 클릭하면 해당 역할로 미리보기 이동한다.
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UImage> ShooterLobbyImage;
+	TObjectPtr<UButton> ShooterLobbyButton;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UImage> PartnerLobbyImage;
+	TObjectPtr<UButton> PartnerLobbyButton;
 
-	// 좌(Shooter)/우(Partner) 입력으로 해당 역할에 포커스됐을 때 역할 이미지에 넣을 텍스처.
-	// 비워두면 디자이너에 지정된 기본 이미지를 그대로 쓴다.
+	// 좌(Shooter)/우(Partner) 입력으로 해당 역할에 포커스됐을 때 버튼 Brush에 넣을 텍스처.
+	// 비워두면 디자이너에 지정된 기본 Style을 그대로 쓴다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lobby|Role Image")
 	TObjectPtr<UTexture2D> ShooterFocusedImage;
 
@@ -89,6 +91,15 @@ protected:
 	void OnLobbyRoleConfirmRejected(EOutlierPlayerRole RejectedRole);
 
 private:
+	UFUNCTION()
+	void HandleShooterLobbyButtonClicked();
+
+	UFUNCTION()
+	void HandlePartnerLobbyButtonClicked();
+
+	// 버튼 클릭: 키입력과 같은 경로로 GuestWidget을 이동(미리보기 Role 요청)한다. 확정은 확인 입력으로 한다.
+	void SelectRoleByClick(ELobbyGuestWidgetState TargetState);
+
 	void HandlePendingLobbyStateChanged(AOutlierPlayerState* ChangedPS);
 	void RequestRole(EOutlierPlayerRole DesiredRole);
 	void RequestCancelMatchmaking();
@@ -112,9 +123,9 @@ private:
 		bool bIsLocalGuest,
 		bool bIsConfirmed);
 	FVector2D GetRoleOffset(int32 GuestIndex) const;
-	void CacheDefaultRoleImageBrushes();
+	void CacheDefaultRoleButtonStyles();
 	void RefreshRoleFocusImages(const ELobbyGuestWidgetState (&GuestStates)[2]);
-	static void SetRoleImageFocused(UImage* RoleImage, const FSlateBrush& DefaultBrush, UTexture2D* FocusedTexture, bool bFocused);
+	static void SetRoleButtonFocused(UButton* RoleButton, const FButtonStyle& DefaultStyle, UTexture2D* FocusedTexture, bool bFocused);
 
 private:
 	//Widget delegate 설정이 PS array 촉기화보다 일러서 Timer로 지연 delegate 초기화;
@@ -127,14 +138,14 @@ private:
 	bool bLocalPreviewEdited = false;
 	bool bLocalClearConfirmationPreview = false;
 
-	// 디자이너에서 지정한 역할 이미지 원본. 포커스가 풀리면 이 브러시로 되돌린다.
+	// 디자이너에서 지정한 역할 버튼 Style 원본. 포커스가 풀리면 이 Style로 되돌린다.
 	UPROPERTY(Transient)
-	FSlateBrush DefaultShooterLobbyBrush;
+	FButtonStyle DefaultShooterButtonStyle;
 
 	UPROPERTY(Transient)
-	FSlateBrush DefaultPartnerLobbyBrush;
+	FButtonStyle DefaultPartnerButtonStyle;
 
-	bool bRoleImageBrushesCached = false;
+	bool bRoleButtonStylesCached = false;
 
 	// 0.1초 갱신 타이머에서 매번 브러시를 다시 넣지 않도록 마지막으로 적용한 포커스를 기억한다.
 	bool bRoleFocusApplied = false;

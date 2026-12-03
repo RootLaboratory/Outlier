@@ -2,7 +2,7 @@
 #include "Audio/OutlierAudioFeedback.h"
 
 #include "Components/CanvasPanelSlot.h"
-#include "Components/Image.h"
+#include "Components/Button.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
 #include "Engine/LocalPlayer.h"
@@ -16,8 +16,45 @@ void ULobbyWidget::NativeOnInitialized()
 {
 	Super::NativeOnInitialized();
 
-	// 코드가 브러시를 바꾸기 전, 디자이너 원본을 한 번만 저장한다.
-	CacheDefaultRoleImageBrushes();
+	// 코드가 Style을 바꾸기 전, 디자이너 원본을 한 번만 저장한다.
+	CacheDefaultRoleButtonStyles();
+
+	if (ShooterLobbyButton)
+	{
+		ShooterLobbyButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleShooterLobbyButtonClicked);
+	}
+	if (PartnerLobbyButton)
+	{
+		PartnerLobbyButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandlePartnerLobbyButtonClicked);
+	}
+}
+
+void ULobbyWidget::HandleShooterLobbyButtonClicked()
+{
+	SelectRoleByClick(ELobbyGuestWidgetState::Shooter);
+}
+
+void ULobbyWidget::HandlePartnerLobbyButtonClicked()
+{
+	SelectRoleByClick(ELobbyGuestWidgetState::Partner);
+}
+
+void ULobbyWidget::SelectRoleByClick(ELobbyGuestWidgetState TargetState)
+{
+	// 키입력(MoveLocalGuestPreview)과 같은 조건: 매치 대기 중이고 아직 역할을 확정하지 않았을 때만.
+	const AOutlierPlayerState* LocalPS = GetLocalOutlierPlayerState();
+	if (!LocalPS || LocalPS->GetPendingLobbyMatchId() == INDEX_NONE
+		|| LocalPS->GetPendingLobbyRole() != EOutlierPlayerRole::None)
+	{
+		return;
+	}
+
+	// 확정(PendingRole)은 기존처럼 확인 입력에 맡기고, 클릭은 미리보기 이동만 한다.
+	if (LocalGuestPreviewState != TargetState)
+	{
+		SetLocalGuestPreviewState(TargetState);
+		OutlierAudioFeedback::MenuNavigate(this);
+	}
 }
 
 void ULobbyWidget::NativeConstruct()
@@ -326,26 +363,26 @@ void ULobbyWidget::RefreshGuestWidgets()
 	RefreshRoleFocusImages(GuestStates);
 }
 
-void ULobbyWidget::CacheDefaultRoleImageBrushes()
+void ULobbyWidget::CacheDefaultRoleButtonStyles()
 {
-	if (bRoleImageBrushesCached)
+	if (bRoleButtonStylesCached)
 	{
 		return;
 	}
 
-	if (ShooterLobbyImage)
+	if (ShooterLobbyButton)
 	{
-		DefaultShooterLobbyBrush = ShooterLobbyImage->GetBrush();
-		UE_CLOG(!DefaultShooterLobbyBrush.GetResourceObject(), LogTemp, Warning,
-			TEXT("[LobbyWidget] ShooterLobbyImage has no designer image. Unfocused state will draw a blank brush."));
+		DefaultShooterButtonStyle = ShooterLobbyButton->GetStyle();
+		UE_CLOG(!DefaultShooterButtonStyle.Normal.GetResourceObject(), LogTemp, Warning,
+			TEXT("[LobbyWidget] ShooterLobbyButton has no Normal brush image. Unfocused state will draw a blank brush."));
 	}
-	if (PartnerLobbyImage)
+	if (PartnerLobbyButton)
 	{
-		DefaultPartnerLobbyBrush = PartnerLobbyImage->GetBrush();
-		UE_CLOG(!DefaultPartnerLobbyBrush.GetResourceObject(), LogTemp, Warning,
-			TEXT("[LobbyWidget] PartnerLobbyImage has no designer image. Unfocused state will draw a blank brush."));
+		DefaultPartnerButtonStyle = PartnerLobbyButton->GetStyle();
+		UE_CLOG(!DefaultPartnerButtonStyle.Normal.GetResourceObject(), LogTemp, Warning,
+			TEXT("[LobbyWidget] PartnerLobbyButton has no Normal brush image. Unfocused state will draw a blank brush."));
 	}
-	bRoleImageBrushesCached = true;
+	bRoleButtonStylesCached = true;
 }
 
 void ULobbyWidget::RefreshRoleFocusImages(const ELobbyGuestWidgetState (&GuestStates)[2])
@@ -371,31 +408,33 @@ void ULobbyWidget::RefreshRoleFocusImages(const ELobbyGuestWidgetState (&GuestSt
 
 void ULobbyWidget::ApplyRoleFocusImages_Implementation(bool bShooterFocused, bool bPartnerFocused)
 {
-	SetRoleImageFocused(ShooterLobbyImage, DefaultShooterLobbyBrush, ShooterFocusedImage, bShooterFocused);
-	SetRoleImageFocused(PartnerLobbyImage, DefaultPartnerLobbyBrush, PartnerFocusedImage, bPartnerFocused);
+	SetRoleButtonFocused(ShooterLobbyButton, DefaultShooterButtonStyle, ShooterFocusedImage, bShooterFocused);
+	SetRoleButtonFocused(PartnerLobbyButton, DefaultPartnerButtonStyle, PartnerFocusedImage, bPartnerFocused);
 }
 
-void ULobbyWidget::SetRoleImageFocused(
-	UImage* RoleImage,
-	const FSlateBrush& DefaultBrush,
+void ULobbyWidget::SetRoleButtonFocused(
+	UButton* RoleButton,
+	const FButtonStyle& DefaultStyle,
 	UTexture2D* FocusedTexture,
 	bool bFocused)
 {
-	if (!RoleImage)
+	if (!RoleButton)
 	{
 		return;
 	}
 
 	if (!bFocused || !FocusedTexture)
 	{
-		RoleImage->SetBrush(DefaultBrush);
+		RoleButton->SetStyle(DefaultStyle);
 		return;
 	}
 
-	// 크기·Tint·DrawAs 등 디자이너 설정은 유지하고 리소스만 바꾼다.
-	FSlateBrush FocusedBrush = DefaultBrush;
-	FocusedBrush.SetResourceObject(FocusedTexture);
-	RoleImage->SetBrush(FocusedBrush);
+	// 상태별 크기·Tint·DrawAs 등 디자이너 설정은 유지하고 리소스만 바꾼다. Disabled는 원본 유지.
+	FButtonStyle FocusedStyle = DefaultStyle;
+	FocusedStyle.Normal.SetResourceObject(FocusedTexture);
+	FocusedStyle.Hovered.SetResourceObject(FocusedTexture);
+	FocusedStyle.Pressed.SetResourceObject(FocusedTexture);
+	RoleButton->SetStyle(FocusedStyle);
 }
 
 void ULobbyWidget::SetLocalGuestPreviewState(ELobbyGuestWidgetState NewState)
