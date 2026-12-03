@@ -1359,7 +1359,7 @@ void UPartnerHackComponent::EnsureCandidateLayerWidget()
 	APlayerController* PlayerController = Cast<APlayerController>(PartnerCharacter->GetController());
 	if (!PlayerController || !PlayerController->IsLocalController())
 	{
-		UE_LOG(LogTemp, Error, TEXT("Not Local"));
+		OUTLIER_LOG(Partner, LogTemp, Log, TEXT("Not Local"));
 		return;
 	}
 

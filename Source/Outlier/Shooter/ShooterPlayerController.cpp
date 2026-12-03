@@ -39,6 +39,7 @@ bool AShooterPlayerController::InputKey(const FInputKeyEventArgs& Params)
 		{
 			Shooter->NotifySprintKeyPressed(Params.Key);
 			Shooter->NotifyAimKeyEvent(Params.Key, true);
+			Shooter->NotifyAttackKeyEvent(Params.Key, true);
 		}
 	}
 	else if (Params.Event == IE_Released)
@@ -46,6 +47,7 @@ bool AShooterPlayerController::InputKey(const FInputKeyEventArgs& Params)
 		if (auto* Shooter = Cast<AShooterCharacter>(GetPawn()))
 		{
 			Shooter->NotifyAimKeyEvent(Params.Key, false);
+			Shooter->NotifyAttackKeyEvent(Params.Key, false);
 		}
 	}
 	return Super::InputKey(Params);

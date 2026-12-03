@@ -15,6 +15,8 @@
 #include "GameFramework/PlayerController.h"
 #include "CollisionQueryParams.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogOutlierRDGTrace, Warning, All);
+
 namespace PostProcessAnimation
 {
 	float ApplyCurve(float Progress, int32 Curve)
@@ -242,7 +244,7 @@ void ULocalPlayerPostProcessSubsystem::ResetAllPostProcess(bool bPreserveDeathTr
 				Extension->ResetRuntimeHistory_RenderThread();
 			});
 	}
-	UE_LOG(LogTemp, Log, TEXT("[PostProcessReset][RDG] PreserveDeathTransition=%d"), bPreserveDeathTransition);
+	UE_LOG(LogOutlierRDGTrace, Log, TEXT("[PostProcessReset][RDG] PreserveDeathTransition=%d"), bPreserveDeathTransition);
 }
 
 void ULocalPlayerPostProcessSubsystem::SetTeammateOutlineData(const FTeammateOutlineViewData& Data, UWorld* SourceWorld)

@@ -6040,7 +6040,7 @@ void AOutlierGameMode::TryCompleteArenaPossessions()
 		{
 			if (!ValidateArenaSpawnCapsule(Entry.Value.Get()))
 			{
-				UE_LOG(LogTemp, Warning, TEXT("[ArenaPlacement] Spawn capsule pending Gen=%u Pawn=%s"),
+				OUTLIER_LOG(Core, LogTemp, Log, TEXT("[ArenaPlacement] Spawn capsule pending Gen=%u Pawn=%s"),
 					PendingGameplayGeneration, *GetNameSafe(Entry.Value.Get()));
 				return;
 			}
@@ -6196,7 +6196,7 @@ void AOutlierGameMode::UpdateArenaPlacementReadiness()
 	{
 		if (ArenaPlacementPendingReason != PendingTarget)
 		{
-			UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] Waiting Gen=%u Target=%s"),
+			OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] Waiting Gen=%u Target=%s"),
 				PendingGameplayGeneration, *PendingTarget);
 			ArenaPlacementPendingReason = MoveTemp(PendingTarget);
 		}
@@ -6220,7 +6220,7 @@ void AOutlierGameMode::UpdateArenaPlacementReadiness()
 		if (bReady)
 		{
 			MarkArenaReloadProgress();
-			UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] Ready Gen=%u Revision=%u Parts=%d"),
+			OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] Ready Gen=%u Revision=%u Parts=%d"),
 				PendingGameplayGeneration, ArenaPlacementSnapshot.Revision, ArenaPlacementSnapshot.Parts.Num());
 		}
 		for (const auto& Entry : PendingPossessions)
@@ -6339,7 +6339,7 @@ void AOutlierGameMode::OnClientArenaPlacementReady(APlayerController* Controller
 	{
 		ReadyArenaPlacementPlayers.Add(Controller);
 		MarkArenaReloadProgress();
-		UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] ACK Gen=%u Revision=%u PC=%s"),
+		OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] ACK Gen=%u Revision=%u PC=%s"),
 			Generation, Revision, *GetNameSafe(Controller));
 		TryCompleteArenaPossessions();
 	}

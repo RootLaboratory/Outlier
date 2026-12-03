@@ -729,7 +729,7 @@ void ULocalPlayerUISubSystem::OnRep_ShootCrosshairChanged(float InFireRate, floa
 	UEventDrivenUI* CrossHairModule = GetModuleAny(TagDrivenUITags::Shooter::CrossHair(), TagDrivenUITags::Partner::CrossHair());
 	if (!CrossHairModule)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[LocalPlayerUISubSystem] ShootCrosshair skipped: MainUI or CrossHair module is not ready"));
+		UE_LOG(LogTagDrivenUITrace, Log, TEXT("[LocalPlayerUISubSystem] ShootCrosshair skipped: MainUI or CrossHair module is not ready"));
 		return;
 	}
 

@@ -2,6 +2,7 @@
 
 
 #include "PostProcess/ScanTestActor.h"
+#include "Logging/OutlierLog.h"
 
 // Sets default values
 AScanTestActor::AScanTestActor()
@@ -13,7 +14,7 @@ AScanTestActor::AScanTestActor()
 
 int32 AScanTestActor::GetScanStencilValue() const
 {
-	UE_LOG(LogTemp, Error, TEXT("GetScanStencilValue Valid, %d"), ScanStencilValue);
+	OUTLIER_LOG(World, LogTemp, Log, TEXT("GetScanStencilValue Valid, %d"), ScanStencilValue);
 	return ScanStencilValue;
 }
 
