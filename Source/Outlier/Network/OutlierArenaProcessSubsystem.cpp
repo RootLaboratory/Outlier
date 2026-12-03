@@ -153,9 +153,9 @@ void UOutlierArenaProcessSubsystem::StartLobbyManager(int32 LobbyPort)
 		Settings->StaticArenaSlots);
 	const int32 Count = SlotRegistry.Num();
 	const int32 LastPort = BasePort + Count - 1;
-	UE_LOG(LogTemp, Display, TEXT("[ArenaProcess] RequestedCount=%d AppliedCount=%d GamePorts=%d..%d%s"),
+	OUTLIER_LOG(Network, LogTemp, Display, TEXT("[ArenaProcess] RequestedCount=%d AppliedCount=%d GamePorts=%d..%d SupportedCount=%d..%d"),
 		Settings->StaticArenaSlots, Count, BasePort, LastPort,
-		Settings->StaticArenaSlots == Count ? TEXT("") : TEXT(" (count clamped to 1..16)"));
+		FOutlierArenaSlotRegistry::MinSlotCount, FOutlierArenaSlotRegistry::MaxSlotCount);
 	if (LastPort > MAX_uint16)
 	{
 		UE_LOG(LogTemp, Error, TEXT("[ArenaProcess] Arena game port range %d..%d exceeds 65535"), BasePort, LastPort);
@@ -213,6 +213,7 @@ bool UOutlierArenaProcessSubsystem::LaunchWorker(int32 SlotId)
 
 	FWorkerRuntime& Runtime = WorkerRuntimes[SlotId];
 	Runtime.bControlConnectedOnce = false;
+	Runtime.bTerminationRequested = false;
 	const FString Executable = ResolveWorkerExecutable();
 	const FString Arguments = BuildWorkerArguments(SlotId, Slot->Port);
 	uint32 ProcessId = 0;
@@ -348,31 +349,43 @@ void UOutlierArenaProcessSubsystem::PollWorkerProcesses(double CurrentTime)
 			continue;
 		}
 
-		if (Runtime.ProcessHandle.IsValid()
-			&& !Runtime.ControlSocket
-			&& Runtime.bControlConnectedOnce
-			&& (Slot->State == EOutlierArenaSlotState::Starting
-				|| Slot->State == EOutlierArenaSlotState::Ready
-				|| Slot->State == EOutlierArenaSlotState::Allocated
-				|| Slot->State == EOutlierArenaSlotState::InMatch))
+		if (Runtime.ProcessHandle.IsValid())
 		{
-			UE_LOG(LogTemp, Warning,
-				TEXT("[ArenaProcess] Worker control connection closed Slot=%d"),
-				SlotId);
-			FPlatformProcess::TerminateProc(Runtime.ProcessHandle, true);
-			HandleWorkerStopped(SlotId, CurrentTime);
-			continue;
-		}
+			if (Runtime.bTerminationRequested)
+			{
+				continue;
+			}
 
-		if (Slot->State == EOutlierArenaSlotState::Starting
-			&& CurrentTime - Runtime.StateChangedAt
-				> Settings->ArenaWorkerReadyTimeoutSeconds)
-		{
-			UE_LOG(LogTemp, Error,
-				TEXT("[ArenaProcess] Worker Ready timeout Slot=%d"),
-				SlotId);
-			FPlatformProcess::TerminateProc(Runtime.ProcessHandle, true);
-			HandleWorkerStopped(SlotId, CurrentTime);
+			const double TimeInState = CurrentTime - Runtime.StateChangedAt;
+			const TCHAR* TerminationReason = nullptr;
+			if (Slot->State == EOutlierArenaSlotState::Releasing)
+			{
+				// 클라이언트의 Lobby 이동 시간과 Worker가 프로세스를 정리할 유예 시간을 준다.
+				const double ReleaseTimeout = FMath::Max(Settings->ArenaWorkerExitTimeoutSeconds, 0.1f)
+					+ FMath::Max(Settings->ArenaWorkerHeartbeatTimeoutSeconds, 1.0f);
+				if (TimeInState >= ReleaseTimeout)
+				{
+					TerminationReason = TEXT("Worker release timeout");
+				}
+			}
+			else if (!Runtime.ControlSocket && Runtime.bControlConnectedOnce)
+			{
+				TerminationReason = TEXT("Worker control connection closed");
+			}
+			else if (Slot->State == EOutlierArenaSlotState::Starting
+				&& TimeInState > Settings->ArenaWorkerReadyTimeoutSeconds)
+			{
+				TerminationReason = TEXT("Worker Ready timeout");
+			}
+
+			if (TerminationReason)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[ArenaProcess] %s Slot=%d PID=%u"),
+					TerminationReason, SlotId, Slot->ProcessId);
+				// 실제 종료가 확인될 때까지 핸들을 유지해 교체 Worker가 같은 포트를 선점하지 않게 한다.
+				Runtime.bTerminationRequested = true;
+				FPlatformProcess::TerminateProc(Runtime.ProcessHandle, true);
+			}
 			continue;
 		}
 
@@ -398,6 +411,11 @@ void UOutlierArenaProcessSubsystem::HandleLobbyMessage(
 	}
 
 	FWorkerRuntime& Runtime = WorkerRuntimes[Message.SlotId];
+	if (Runtime.bTerminationRequested)
+	{
+		return;
+	}
+
 	switch (Message.Type)
 	{
 	case EOutlierArenaControlMessageType::Starting:
@@ -442,6 +460,9 @@ void UOutlierArenaProcessSubsystem::HandleLobbyMessage(
 		if (SlotRegistry.MarkReleasing(Message.SlotId, Message.MatchId))
 		{
 			Runtime.StateChangedAt = FPlatformTime::Seconds();
+			OUTLIER_LOG(Network, LogTemp, Display,
+				TEXT("[ArenaProcess] Worker Releasing Slot=%d PID=%u Match=%s"),
+				Message.SlotId, Message.ProcessId, *Message.MatchId.ToString());
 		}
 		break;
 

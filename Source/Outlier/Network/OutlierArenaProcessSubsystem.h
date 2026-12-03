@@ -48,6 +48,7 @@ private:
 		double RestartAt = 0.0;
 		int32 RestartAttempts = 0;
 		bool bControlConnectedOnce = false;
+		bool bTerminationRequested = false;
 	};
 
 	struct FControlConnection
