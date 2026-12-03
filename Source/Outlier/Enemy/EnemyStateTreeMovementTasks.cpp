@@ -5,6 +5,7 @@
 #include "Components/ActorComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Enemy/EnemyAIController.h"
+#include "Enemy/EnemyRoomSubsystem.h"
 #include "Enemy/AutoTurret.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -293,7 +294,8 @@ void StopFlyTask(FEnemyFlyToLocationTaskInstanceData& Data)
 		// 같은 Controller/전술 회차라도 새 요청이 이동을 인수했으면 옛 Exit는 물리 이동을 멈추지 않는다.
 		Data.bOwnsMovement = false;
 	}
-	if (Data.bOwnsMovement && Data.MoveResult == EEnemyFlightMoveResult::Arrived && Data.CapturedCombatTacticalSerial != 0
+	if (Data.bOwnsMovement && !Data.bRecoveryReposition && Data.MoveResult == EEnemyFlightMoveResult::Arrived
+		&& Data.CapturedCombatTacticalSerial != 0
 		&& IsValid(Data.Enemy) && Data.Enemy->IsCombatTacticalEpisodeCurrent(Data.CapturedCombatTacticalSerial))
 	{
 		AActor* Target = Data.Enemy->GetTrackedTarget();
@@ -308,7 +310,7 @@ void StopFlyTask(FEnemyFlyToLocationTaskInstanceData& Data)
 		}
 	}
 	// 인계 뒤 늦게 종료되는 원래 Task는 새 Move의 전술 상태까지 종료하지 않는다.
-	if (Data.bOwnsMovement && Data.CapturedCombatTacticalSerial != 0 && IsValid(Data.Enemy)
+	if (Data.bOwnsMovement && !Data.bRecoveryReposition && Data.CapturedCombatTacticalSerial != 0 && IsValid(Data.Enemy)
 		&& Data.CapturedCombatTacticalSerial == Data.Enemy->GetCombatTacticalEpisodeSerial())
 	{
 		Data.Enemy->EndCombatTacticalMovement();
@@ -645,11 +647,81 @@ bool CheckDirectFlightBoundary(FEnemyFlyToLocationTaskInstanceData& Data, float 
 	if (bDestinationChanged || Data.SegmentCheckElapsed >= FMath::Max(Data.PathCheckInterval, 0.01f))
 	{
 		Data.SegmentCheckElapsed = 0.0f;
+		if (Data.bRecoveryReposition && !Data.Enemy->RefreshCombatReservation(Data.CapturedCombatReservationRequest))
+		{
+			return false;
+		}
 		const FVector Offset = Data.CachedCapsule->GetComponentLocation() - Data.Enemy->GetActorLocation();
 		Data.PathStatus = FlightPathfinding::CheckSegment(*Data.Enemy->GetWorld(), *Data.CachedCapsule,
 			MakeFlightPathRequest(Data, Data.Destination + Offset));
 	}
 	return Data.PathStatus == EFlightPathStatus::Success;
+}
+
+bool SelectRecoveryReposition(FEnemyFlyToLocationTaskInstanceData& Data, const AActor& Target)
+{
+	AEnemyBase& Enemy = *Data.Enemy;
+	const float Distance = Data.RecoveryRepositionDistance;
+	const float Minimum = Data.MinRecoveryRepositionDistance;
+	const double Arrival = Data.AcceptanceRadius;
+	if (!HasCurrentFlightRoom(Data) || !FMath::IsFinite(Distance) || !FMath::IsFinite(Minimum)
+		|| !FMath::IsFinite(Arrival) || Arrival < 0.0 || Minimum <= 0.0f || Distance < Minimum
+		|| !FMath::IsFinite(Data.SpeedMultiplier) || Data.SpeedMultiplier <= 0.0f)
+	{
+		return false;
+	}
+
+	const FVector Start = Enemy.GetActorLocation();
+	const FVector Offset = Data.CachedCapsule->GetComponentLocation() - Start;
+	const FVector TargetLocation = Enemy.GetCombatNavigationTargetLocation(&Target);
+	const FVector Radial = FVector(Start.X - TargetLocation.X, Start.Y - TargetLocation.Y, 0.0);
+	const double Radius = Radial.Size();
+	UEnemyRoomSubsystem* Reservations = Enemy.GetWorld()->GetSubsystem<UEnemyRoomSubsystem>();
+	if (!Reservations || Radius <= UE_SMALL_NUMBER)
+	{
+		return false;
+	}
+	const uint64 Request = Enemy.BeginCombatReservationRequest();
+	if (Request == 0)
+	{
+		return false;
+	}
+
+	// 현재 교전 반경에서 양쪽을 확인한다. 도착 허용 반경을 빼고도 최소 이동량이 남아야 한다.
+	const float Lengths[] = { Distance, (Distance + Minimum) * 0.5f, Minimum };
+	int32 SightChecks = 48;
+	float LastLength = 0.0f;
+	for (const float Length : Lengths)
+	{
+		if (FMath::IsNearlyEqual(LastLength, Length))
+		{
+			continue;
+		}
+		LastLength = Length;
+		const double Angle = FMath::RadiansToDegrees(2.0 * FMath::Asin(FMath::Min((Length + Arrival) / (2.0 * Radius), 1.0)));
+		for (const double Side : { 1.0, -1.0 })
+		{
+			const FVector Candidate = Start + Radial.RotateAngleAxis(Angle * Side, FVector::UpVector) - Radial;
+			const FVector CapsuleEnd = Candidate + Offset;
+			if (FVector::Dist2D(Start, Candidate) < Minimum + Arrival - UE_KINDA_SMALL_NUMBER
+				|| FlightPathfinding::CheckSegment(*Enemy.GetWorld(), *Data.CachedCapsule,
+					MakeFlightPathRequest(Data, CapsuleEnd)) != EFlightPathStatus::Success
+				|| !Enemy.HasCombatAttackPathFrom(&Target, Candidate, SightChecks))
+			{
+				continue;
+			}
+			const TArray<FVector> Route = { Start + Offset, CapsuleEnd };
+			if (Reservations->TryReserveCombatDestination(&Enemy, Request, Candidate, {}, Route, Data.PathClearance)
+				&& Enemy.AdoptCombatReservation(Request))
+			{
+				Data.Destination = Candidate;
+				Data.CapturedCombatReservationRequest = Request;
+				return true;
+			}
+		}
+	}
+	Enemy.ReleaseCombatReservation(Request);
+	return false;
 }
 
 bool IsRetryableFlightFailure(EFlightPathStatus Status)
@@ -2009,6 +2081,8 @@ EStateTreeRunStatus FEnemyFlyToLocationTask::EnterState(
 	InstanceData.MoveElapsed = 0.0f;
 	InstanceData.NoProgressElapsed = 0.0f;
 	InstanceData.bOwnsMovement = false;
+	InstanceData.RecoveryRepositionTarget.Reset();
+	InstanceData.bWaitingForRecoveryRepositionEnd = false;
 	InstanceData.bNoiseSearchReady = false;
 	InstanceData.CapturedNoiseSerial = 0;
 	InstanceData.CapturedCombatTacticalSerial = Enemy && Enemy->GetCombatState() == EEnemyCombatState::Combat
@@ -2045,6 +2119,17 @@ EStateTreeRunStatus FEnemyFlyToLocationTask::EnterState(
 	{
 		return EStateTreeRunStatus::Failed;
 	}
+	if (InstanceData.bRecoveryReposition)
+	{
+		InstanceData.RecoveryRepositionTarget = Enemy->ConsumeStationaryFireRepositionRequest();
+		if (!InstanceData.RecoveryRepositionTarget.IsValid())
+		{
+			return EStateTreeRunStatus::Failed;
+		}
+		InstanceData.bCombatNavigationPath = false;
+		InstanceData.bTacticalSightReposition = false;
+		InstanceData.CapturedCombatReservationRequest = 0;
+	}
 	if (InstanceData.bReturnHome && !Enemy->GetSelectedReturnHomeDestination(InstanceData.Destination))
 	{
 		return EStateTreeRunStatus::Failed;
@@ -2072,6 +2157,13 @@ EStateTreeRunStatus FEnemyFlyToLocationTask::EnterState(
 		StopFlyTask(InstanceData);
 		return EStateTreeRunStatus::Failed;
 	}
+	if (InstanceData.bRecoveryReposition && !SelectRecoveryReposition(InstanceData, *InstanceData.RecoveryRepositionTarget.Get()))
+	{
+		// 후보가 없으면 추가 탐색 없이 같은 회복 기한까지만 현 위치를 유지한다.
+		InstanceData.bWaitingForRecoveryRepositionEnd = true;
+		return EStateTreeRunStatus::Running;
+	}
+	InstanceData.LastDestination = InstanceData.Destination;
 	InstanceData.BestDistance = FVector::Distance(Enemy->GetActorLocation(), InstanceData.Destination);
 	// A sibling query task cannot bind its transient output into this state. Capture the actual move origin.
 	if (InstanceData.bConstrainRetreatPath) InstanceData.RetreatStart = Enemy->GetActorLocation();
@@ -2194,6 +2286,22 @@ EStateTreeRunStatus FEnemyFlyToLocationTask::Tick(
 	if (!UpdateNoiseFlightDestination(InstanceData))
 	{
 		return EStateTreeRunStatus::Failed;
+	}
+	if (InstanceData.bRecoveryReposition)
+	{
+		if (Enemy->IsPossessionInProgress() || !Enemy->IsPlayerCurrentlyVisible()
+			|| !InstanceData.RecoveryRepositionTarget.IsValid()
+			|| Enemy->GetTrackedTarget() != InstanceData.RecoveryRepositionTarget.Get())
+		{
+			InstanceData.MoveResult = EEnemyFlightMoveResult::Interrupted;
+			StopFlyTask(InstanceData);
+			return EStateTreeRunStatus::Failed;
+		}
+		if (InstanceData.bWaitingForRecoveryRepositionEnd)
+		{
+			return Enemy->GetTargetAttackRecoveryRemaining() > 0.0f
+				? EStateTreeRunStatus::Running : EStateTreeRunStatus::Succeeded;
+		}
 	}
 
 	// Keep the task resumable if hacking is cancelled before the state transition.
@@ -2436,6 +2544,7 @@ EStateTreeRunStatus FEnemyStationaryFireTask::EnterState(FStateTreeExecutionCont
 	Data.Enemy = ResolveEnemy(Context, Data.Enemy);
 	Data.Elapsed = 0.0f;
 	Data.SelectedDuration = 0.0f;
+	Data.bRecoveryRepositionRequested = false;
 	Data.CachedController = IsValid(Data.Enemy) ? Cast<AEnemyAIController>(Data.Enemy->GetController()) : nullptr;
 	Data.CapturedTarget = IsValid(Data.CachedController) ? Data.CachedController->GetCachedVisibleTarget() : nullptr;
 	Data.CapturedGeneration = IsValid(Data.Enemy) ? Data.Enemy->GetPoolGameplayGeneration() : 0;
@@ -2451,6 +2560,10 @@ EStateTreeRunStatus FEnemyStationaryFireTask::EnterState(FStateTreeExecutionCont
 	Data.Enemy->ClearCombatFlightHandoff();
 	Data.Enemy->ReleaseCombatReservation();
 	PauseFlyMovement(*Data.Enemy);
+	if (Data.bRepositionAfterBurst)
+	{
+		Data.Enemy->BeginStationaryFireReposition(Data.CapturedTarget.Get());
+	}
 	LogStationaryFire(TEXT("Started"), Data, &Transition);
 	return EStateTreeRunStatus::Running;
 }
@@ -2458,6 +2571,7 @@ EStateTreeRunStatus FEnemyStationaryFireTask::EnterState(FStateTreeExecutionCont
 EStateTreeRunStatus FEnemyStationaryFireTask::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
 {
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
+	Data.bRecoveryRepositionRequested = false;
 	// 소유권/시야가 바뀌면 새 조종자의 이동에 손대지 않고 상위 전환을 따른다.
 	if (!CanHoldStationaryFire(Data))
 	{
@@ -2465,6 +2579,12 @@ EStateTreeRunStatus FEnemyStationaryFireTask::Tick(FStateTreeExecutionContext& C
 		return EStateTreeRunStatus::Failed;
 	}
 	PauseFlyMovement(*Data.Enemy);
+	if (Data.bRepositionAfterBurst && Data.Enemy->HasStationaryFireRepositionRequest())
+	{
+		// 이 출력으로 이동 분기를 선택한 뒤 새 Task에 경로 소유권을 넘긴다.
+		Data.bRecoveryRepositionRequested = true;
+		return EStateTreeRunStatus::Running;
+	}
 	Data.Elapsed += DeltaTime;
 	if (Data.Elapsed < Data.SelectedDuration)
 	{
@@ -2477,8 +2597,14 @@ EStateTreeRunStatus FEnemyStationaryFireTask::Tick(FStateTreeExecutionContext& C
 void FEnemyStationaryFireTask::ExitState(FStateTreeExecutionContext& Context,
 	const FStateTreeTransitionResult& Transition) const
 {
-	// 상위 전환으로 Tick 없이 종료된 경우도 남긴다. 이동이나 사격 상태는 변경하지 않는다.
-	LogStationaryFire(TEXT("Exit"), Context.GetInstanceData(*this), &Transition);
+	const FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (Data.bRepositionAfterBurst && IsValid(Data.Enemy)
+		&& Data.Enemy->GetPoolGameplayGeneration() == Data.CapturedGeneration
+		&& Data.Enemy->GetPoolLeaseSerial() == Data.CapturedLease)
+	{
+		Data.Enemy->EndStationaryFireReposition(Data.bRecoveryRepositionRequested);
+	}
+	LogStationaryFire(TEXT("Exit"), Data, &Transition);
 }
 
 FEnemyFaceLocationTask::FEnemyFaceLocationTask()

@@ -515,6 +515,10 @@ EStateTreeRunStatus FEnemyAttackPhaseWaitTask::EnterState(
 			InstanceData.Enemy->RememberTargetAttackRecovery(InstanceData.SelectedDuration);
 			// 대상 교체가 회복을 생략하지 않도록 종료 시각 확정 뒤 재평가한다.
 			InstanceData.Enemy->RefreshTargetTrackingAtSelectionBoundary();
+			if (!InstanceData.Enemy->IsEnemyPossessed())
+			{
+				InstanceData.Enemy->RequestStationaryFireReposition();
+			}
 		}
 	}
 	else if (!InstanceData.Enemy->IsEnemyPossessed())

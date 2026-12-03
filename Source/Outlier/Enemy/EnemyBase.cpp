@@ -7937,6 +7937,11 @@ void AEnemyBase::LogTargetAttackReadiness(const TCHAR* Stage) const
 
 void AEnemyBase::NotifyTargetAttackShotConsumed()
 {
+	if (HasAuthority() && bTargetAttackActive && StationaryFireTarget.IsValid()
+		&& StationaryFireTarget == ActiveAttackTarget)
+	{
+		bStationaryFireShotConsumed = true;
+	}
 	// 공격 Task의 진입 횟수가 아니라 실제 총구별 탄 소비를 기록한다.
 	// 숨은 대상의 실시간 위치 대신 기존 전투 관측 위치를 사용한다.
 	static const IConsoleVariable* Diagnostics = IConsoleManager::Get().FindConsoleVariable(TEXT("outlier.Enemy.PerceptionDiagnostics"));
@@ -7974,6 +7979,49 @@ void AEnemyBase::NotifyTargetAttackShotConsumed()
 	}
 	bTargetAttackFirstShotConsumed = true;
 	LogTargetAttackReadiness(TEXT("FirstAmmoConsumed"));
+}
+
+void AEnemyBase::BeginStationaryFireReposition(AActor* Target)
+{
+	EndStationaryFireReposition();
+	if (HasAuthority() && RuntimeStat.Type == EEnemyType::Gun && Target == GetTrackedTarget())
+	{
+		StationaryFireTarget = Target;
+	}
+}
+
+void AEnemyBase::EndStationaryFireReposition(bool bKeepRequest)
+{
+	bStationaryFireShotConsumed = false;
+	if (!bKeepRequest)
+	{
+		StationaryFireTarget.Reset();
+		bStationaryFireRepositionRequested = false;
+	}
+}
+
+void AEnemyBase::RequestStationaryFireReposition()
+{
+	// 실패로 Recover에 들어와도 실제 발사가 있었던 정지 구간만 이동을 요청한다.
+	bStationaryFireRepositionRequested = HasAuthority() && bStationaryFireShotConsumed
+		&& StationaryFireTarget.IsValid() && StationaryFireTarget.Get() == GetTrackedTarget();
+	bStationaryFireShotConsumed = false;
+}
+
+bool AEnemyBase::HasStationaryFireRepositionRequest() const
+{
+	return HasAuthority() && bStationaryFireRepositionRequested && !IsDead() && !IsEnemyPossessed()
+		&& !IsPossessionInProgress() && GetCombatState() == EEnemyCombatState::Combat
+		&& StationaryFireTarget.IsValid() && StationaryFireTarget.Get() == GetTrackedTarget()
+		&& IsPlayerCurrentlyVisible() && GetAttackPhase() == EEnemyAttackPhase::Recover
+		&& GetTargetAttackRecoveryRemaining() > 0.0f;
+}
+
+AActor* AEnemyBase::ConsumeStationaryFireRepositionRequest()
+{
+	AActor* Target = HasStationaryFireRepositionRequest() ? StationaryFireTarget.Get() : nullptr;
+	EndStationaryFireReposition();
+	return Target;
 }
 
 bool AEnemyBase::IsTargetAttackAimReady() const
@@ -8023,6 +8071,7 @@ float AEnemyBase::GetTargetAttackRecoveryRemaining() const
 
 void AEnemyBase::ResetTargetAttackContinuity(bool bResetRecovery)
 {
+	EndStationaryFireReposition();
 	NextCombatYieldPriorityCheckAt = -1.0;
 	bCombatYieldPriorityReady = false;
 	NextCombatAllyBlockCheckAt = -1.0;
@@ -8090,7 +8139,7 @@ void AEnemyBase::ResetTargetAttackContinuity(bool bResetRecovery)
 	}
 }
 
-bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
+bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation, uint32 ChargeId)
 {
 	if (IsLocationInvestigationActive())
 	{

@@ -844,6 +844,11 @@ public:
 	bool UpdateTargetAttackAim(float DeltaTime);
 	bool IsTargetAttackAimReady() const;
 	void NotifyTargetAttackShotConsumed();
+	void BeginStationaryFireReposition(AActor* Target);
+	void EndStationaryFireReposition(bool bKeepRequest = false);
+	void RequestStationaryFireReposition();
+	bool HasStationaryFireRepositionRequest() const;
+	AActor* ConsumeStationaryFireRepositionRequest();
 	bool ConsumeTargetAttackResume();
 	void RememberTargetAttackPreparation();
 	void RememberTargetAttackRecovery(float Duration);
@@ -1402,6 +1407,9 @@ protected:
 	bool bHasTargetAttackPreparationDuration = false;
 	bool bTargetAttackAimWasReady = false;
 	bool bTargetAttackFirstShotConsumed = false;
+	TWeakObjectPtr<AActor> StationaryFireTarget;
+	bool bStationaryFireShotConsumed = false;
+	bool bStationaryFireRepositionRequested = false;
 	mutable uint8 LastTargetAttackWaitReason = 255;
 	void LogTargetAttackReadiness(const TCHAR* Stage) const;
 	double TargetAttackRecoveryEndsAt = 0.0;
