@@ -164,6 +164,7 @@ struct FEnemyTurretSniperShotTaskInstanceData
 	UPROPERTY(Transient)
 	TObjectPtr<ARangedWeaponBase> ActiveWeapon = nullptr;
 	uint32 AttackExecutionId = 0;
+	uint32 ChargeId = 0;
 	float ElapsedTime = 0.0f;
 	FVector LockedAimLocation = FVector::ZeroVector;
 	EEnemyTurretSniperTaskPhase Phase = EEnemyTurretSniperTaskPhase::LaserTelegraphAndTracking;

@@ -8112,7 +8112,9 @@ bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
 	}
 
 	const bool bHasWeapon = IsValid(CurrentWeapon);
-	const bool bCanAttack = bHasWeapon && CurrentWeapon->CanAttack();
+	const bool bCanAttack = bHasWeapon && CurrentWeapon->CanAttack()
+		&& (CurrentWeapon->GetFireMode() == EWeaponFireMode::Charge
+			? CurrentWeapon->IsAttackChargeReady(ChargeId) : ChargeId == 0);
 	// 쿨다운 중인 요청은 조준 방향을 바꾸지 않는다. 실제로 발사할 수 있을 때만
 	// ControlRotation을 갱신해야 실패 재시도가 드론 Pitch를 흔들지 않는다.
 	const bool bAimUpdated = bCanAttack && UpdateAttackLocation(TargetLocation);
@@ -8122,11 +8124,26 @@ bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
 	}
 
 	// 첫 발 전에 소유권을 확보하고, 이후 연사 사이에도 같은 조준을 유지한다.
-	if (AEnemyAIController* EnemyController = Cast<AEnemyAIController>(GetController()))
+	AEnemyAIController* EnemyController = Cast<AEnemyAIController>(GetController());
+	if (EnemyController)
 	{
 		EnemyController->SetAttackAimActive(true);
 	}
-	CurrentWeapon->StartAttack();
+	if (ChargeId != 0)
+	{
+		if (!CurrentWeapon->FireAttackCharge(ChargeId))
+		{
+			if (IsValid(EnemyController))
+			{
+				EnemyController->SetAttackAimActive(false);
+			}
+			return false;
+		}
+	}
+	else
+	{
+		CurrentWeapon->StartAttack();
+	}
 	SetAttackPhase(EEnemyAttackPhase::Firing);
 	return true;
 }

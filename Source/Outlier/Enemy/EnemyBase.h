@@ -848,7 +848,7 @@ public:
 	void RememberTargetAttackPreparation();
 	void RememberTargetAttackRecovery(float Duration);
 	float GetTargetAttackRecoveryRemaining() const;
-	bool StartAttackLocation(const FVector& TargetLocation);
+	bool StartAttackLocation(const FVector& TargetLocation, uint32 ChargeId = 0);
 	bool StartPossessedAttackBurst();
 
 	// 반복 공격 중 조준 방향만 갱신한다. 무기 발사 주기 자체는 ARangedWeaponBase가 관리한다.

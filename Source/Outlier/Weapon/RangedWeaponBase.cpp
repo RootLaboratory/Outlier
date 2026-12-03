@@ -40,8 +40,8 @@
 #include "Weapon/WeaponCoreRow.h"
 #include "Weapon/WeaponBloomRow.h"
 #include "Weapon/WeaponFeedbackDefinition.h"
-#include "Weapon/WeaponProjectileRow.h"
 #include "Weapon/WeaponRecoilRow.h"
+#include "Weapon/OutlierWeaponDataSettings.h"
 #include "FirstPerson/FirstPersonPlayerCameraManager.h"
 #include "Shooter/ShooterAnimInstance.h"
 #include "Shooter/ShooterFirstPersonAnimInstance.h"
@@ -184,6 +184,12 @@ namespace
 
 void ARangedWeaponBase::StartAttackCooldown()
 {
+	// 재사용 쿨다운이 있는 무기는 GAS 효과가 다음 발사 시각을 결정한다.
+	if (ReuseCooldown > 0.0f)
+	{
+		return;
+	}
+
 	bAttackOnCooldown = true;
 
 	if (GetWorld())
@@ -413,6 +419,10 @@ void ARangedWeaponBase::ResetForEnemyPoolLease()
 
 void ARangedWeaponBase::FireShot()
 {
+	if (FireMode == EWeaponFireMode::Charge)
+	{
+		return;
+	}
 	const TSharedPtr<FOutlierStealthSession> StealthSession = BeginStealthAttack();
 	FireShotFromMuzzle(NAME_None, true, StealthSession);
 }
@@ -704,6 +714,24 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 
 	FTransform ShotTransform;
 	if (!ResolveShotTransform(FiredMuzzleSocketName, ShotTransform)) return;
+	TSharedPtr<FOutlierStealthSession> ChargedStealthSession;
+	if (FireMode == EWeaponFireMode::Charge)
+	{
+		if (!IsAttackChargeReady(RequestedAttackChargeId) || !CanAttack())
+		{
+			return;
+		}
+		// 총구와 발사 제한을 모두 확인한 뒤, 피해나 콜백이 발생하기 전에 한 발을 소비한다.
+		LastFiredAttackChargeId = ActiveAttackChargeId;
+		ActiveAttackChargeId = 0;
+		GetWorld()->GetTimerManager().ClearTimer(AttackChargeExpirationTimer);
+		ChargedStealthSession = BeginStealthAttack();
+		ConsumeAmmo();
+		if (AEnemyBase* Enemy = Cast<AEnemyBase>(WeaponOwner))
+		{
+			Enemy->NotifyTargetAttackShotConsumed();
+		}
+	}
 	FVector Start = ShotTransform.GetLocation();
 	FVector BaseDirection = ShotTransform.GetUnitAxis(EAxis::X);
 	FCollisionQueryParams Params;
@@ -882,13 +910,14 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 			DamageRequest.AdaptationDamageCategory = ResolveAdaptationDamageCategory(
 				OwnerCharacter,
 				WeaponType);
-			DamageRequest.StunDurationSeconds = ProjectileStunTime;
+			// 서버 명중 판정에 사용한 유효 사거리가 피해와 스턴에 공통으로 적용된다.
+			DamageRequest.StunDurationSeconds = StunDurationSeconds;
 			DamageRequest.HitResult = ResolvedDamageHit;
 			DamageRequest.DamageOrigin = Start;
 			DamageRequest.bHasDamageOrigin = true;
 			DamageRequest.EventInstigator = OwnerCharacter->GetController();
 			DamageRequest.DamageCauser = this;
-			DamageRequest.StealthSession = StealthSession;
+			DamageRequest.StealthSession = FireMode == EWeaponFireMode::Charge ? ChargedStealthSession : StealthSession;
 			ApplyOwnerDamageModifiers(DamageRequest);
 			const float AppliedDamage = OutlierDamage::Apply(HitActor, DamageRequest);
 			// 잔해/무적 대상에 충돌한 것만으로 명중 UI를 보내지 않는다. 치명타격도 적용된 피해로 판정한다.
@@ -1727,6 +1756,10 @@ void ARangedWeaponBase::MulticastPlayFireFX_Implementation(const FWeaponShotSnap
 
 void ARangedWeaponBase::OnEquipped(ACharacter* NewOwner)
 {
+	if (WeaponOwner != NewOwner && ActiveAttackChargeId != 0)
+	{
+		StopAttack();
+	}
 	Super::OnEquipped(NewOwner);
 	bWarnedShotFallback = false;
 	HideSightPresentation();
@@ -2459,6 +2492,12 @@ void ARangedWeaponBase::InitializeFromDataTables()
 {
 	OutlierFirstPickup::FScope Scope(TEXT("InitializeWeaponDataAndMeshes"), this);
 	Super::InitializeFromDataTables();
+	StunDurationSeconds = 0.0f;
+	ReuseCooldown = 0.0f;
+	CoreChargeDurationSeconds = 0.0f;
+	CoreMaxChargeHoldSeconds = 0.0f;
+	FName CoreBloomProfileId;
+	FName RecoilProfileId;
 
 	if (const FWeaponCoreRow* CoreRow = WeaponCoreRow.GetRow<FWeaponCoreRow>(TEXT("InitializeRangedWeaponCore")))
 	{
@@ -2467,60 +2506,118 @@ void ARangedWeaponBase::InitializeFromDataTables()
 		bInfiniteAmmo = CoreRow->bInfiniteAmmo;
 		BurstShotCount = FMath::Max(CoreRow->BurstShotCount, 0);
 		PostBurstCooldownSeconds = FMath::Max(CoreRow->PostBurstCooldownSeconds, 0.0f);
-		BloomMin = CoreRow->DefaultMinBloom;
-		BloomMax = FMath::Max(CoreRow->DefaultMaxBloom, BloomMin);
-		BloomCurrent = FMath::Clamp(BloomCurrent, BloomMin, BloomMax);
-		RecoilMultiplier = FMath::Max(CoreRow->GameplayRecoilMultiplier, 0.0f);
+		CoreBloomProfileId = CoreRow->BloomProfileId;
+		RecoilProfileId = CoreRow->RecoilProfileId;
 		bIsAutomatic = FireMode == EWeaponFireMode::FullAuto;
-		BloomProfileId = CoreRow->BloomProfileId;
-		ProjectileProfileId = CoreRow->ProjectileProfileId;
+		StunDurationSeconds = CoreRow->StunDurationSeconds;
+		ReuseCooldown = CoreRow->ReuseCooldownSeconds;
+		CoreChargeDurationSeconds = CoreRow->ChargeDurationSeconds;
+		CoreMaxChargeHoldSeconds = CoreRow->MaxChargeHoldSeconds;
 	}
 
-	InitializeBloomFromDataTable();
-	InitializeRecoilFromDataTable();
-	InitializeProjectileFromDataTable();
+	InitializeBloomFromDataTable(CoreBloomProfileId);
+	InitializeRecoilFromDataTable(RecoilProfileId);
 	ApplyFeedbackDefinition();
 	ApplySightMesh();
 	ApplyMagazineMeshSettings();
 }
 
-void ARangedWeaponBase::InitializeBloomFromDataTable()
+void ARangedWeaponBase::InitializeBloomFromDataTable(FName CoreBloomProfileId)
 {
+	CachedBloomRows.Reset();
+	CachedDefaultBloomRow.Reset();
+	const bool bUseCoreBloom = !CoreBloomProfileId.IsNone();
+	if (bUseCoreBloom)
+	{
+		BloomProfileId = CoreBloomProfileId;
+		if (!CoreBloomTable)
+		{
+			CoreBloomTable = GetDefault<UOutlierWeaponDataSettings>()->BloomTable.LoadSynchronous();
+		}
+	}
+	const UDataTable* Table = bUseCoreBloom ? CoreBloomTable.Get() : WeaponBloomTable.Get();
+	const FName ProfileId = BloomProfileId;
+	if (!Table || ProfileId.IsNone())
+	{
+		return;
+	}
+
+	// 초기화 시 선택한 프로필만 저장해 사격과 자세 변경 중에는 전체 테이블을 검색하지 않는다.
+	Table->ForeachRow<FWeaponBloomRow>(TEXT("InitializeWeaponBloom"), [this, ProfileId, bUseCoreBloom](const FName&, const FWeaponBloomRow& Row)
+	{
+		if (Row.BloomProfileId != ProfileId)
+		{
+			return;
+		}
+		if (Row.MoveState != EWeaponMoveState::Default)
+		{
+			CachedBloomRows.Add(Row);
+		}
+		else if (bUseCoreBloom)
+		{
+			CachedDefaultBloomRow = Row;
+			ApplyBloomSettings(Row);
+		}
+	});
 	RefreshBloomSettingsFromState();
 }
 
-void ARangedWeaponBase::InitializeRecoilFromDataTable()
-{
-	CacheRecoilProfiles();
-	RefreshRecoilSettingsFromState();
-}
-
-void ARangedWeaponBase::CacheRecoilProfiles()
+void ARangedWeaponBase::InitializeRecoilFromDataTable(FName RecoilProfileId)
 {
 	bHasCachedHipRecoilProfile = false;
 	bHasCachedADSRecoilProfile = false;
 	bHasCachedAnyRecoilProfile = false;
-
-	if (const FWeaponRecoilRow* HipRow =
-		HipRecoilDataRow.GetRow<FWeaponRecoilRow>(TEXT("CacheHipWeaponRecoil")))
+	if (!RecoilProfileId.IsNone() && !CoreRecoilTable)
 	{
-		CachedHipRecoilProfile = *HipRow;
-		bHasCachedHipRecoilProfile = true;
+		CoreRecoilTable = GetDefault<UOutlierWeaponDataSettings>()->RecoilTable.LoadSynchronous();
 	}
 
-	if (const FWeaponRecoilRow* ADSRow =
-		ADSRecoilDataRow.GetRow<FWeaponRecoilRow>(TEXT("CacheADSWeaponRecoil")))
+	const auto CacheRecoil = [this](EWeaponAimMode AimMode, const FWeaponRecoilRow* Row)
 	{
-		CachedADSRecoilProfile = *ADSRow;
-		bHasCachedADSRecoilProfile = true;
-	}
-
-	if (const FWeaponRecoilRow* DefaultRow =
-		DefaultRecoilDataRow.GetRow<FWeaponRecoilRow>(TEXT("CacheDefaultWeaponRecoil")))
+		if (!Row || !Row->bApplyRecoil)
+		{
+			return;
+		}
+		switch (AimMode)
+		{
+		case EWeaponAimMode::Hip:
+			CachedHipRecoilProfile = *Row;
+			bHasCachedHipRecoilProfile = true;
+			break;
+		case EWeaponAimMode::ADS:
+			CachedADSRecoilProfile = *Row;
+			bHasCachedADSRecoilProfile = true;
+			break;
+		case EWeaponAimMode::Any:
+			CachedAnyRecoilProfile = *Row;
+			bHasCachedAnyRecoilProfile = true;
+			break;
+		}
+	};
+	const TCHAR* Context = TEXT("InitializeWeaponRecoil");
+	if (RecoilProfileId.IsNone())
 	{
-		CachedAnyRecoilProfile = *DefaultRow;
-		bHasCachedAnyRecoilProfile = true;
+		// 튜토리얼처럼 Core 프로필이 없는 무기는 기존 BP 행을 사용한다.
+		CacheRecoil(EWeaponAimMode::Hip, HipRecoilDataRow.GetRow<FWeaponRecoilRow>(Context));
+		CacheRecoil(EWeaponAimMode::ADS, ADSRecoilDataRow.GetRow<FWeaponRecoilRow>(Context));
+		CacheRecoil(EWeaponAimMode::Any, DefaultRecoilDataRow.GetRow<FWeaponRecoilRow>(Context));
 	}
+	else if (CoreRecoilTable)
+	{
+		CoreRecoilTable->ForeachRow<FWeaponRecoilRow>(Context, [this, RecoilProfileId, &CacheRecoil](const FName&, const FWeaponRecoilRow& Row)
+		{
+			if (Row.RecoilProfileId != RecoilProfileId)
+			{
+				return;
+			}
+			if (Row.AimMode == EWeaponAimMode::Any)
+			{
+				RecoilMultiplier = FMath::Max(Row.GameplayRecoilMultiplier, 0.0f);
+			}
+			CacheRecoil(Row.AimMode, &Row);
+		});
+	}
+	RefreshRecoilSettingsFromState();
 }
 
 void ARangedWeaponBase::RefreshRecoilSettingsFromState()
@@ -2545,29 +2642,6 @@ void ARangedWeaponBase::RefreshRecoilSettingsFromState()
 	// 조준 모드가 바뀌어도 이미 진행 중인 연사 누적 상태와 Reset Timer는 유지한다.
 }
 
-void ARangedWeaponBase::InitializeProjectileFromDataTable()
-{// TODO:
-	const FWeaponProjectileRow* ProjectileRow = ProjectileDataRow.GetRow<FWeaponProjectileRow>(TEXT("InitializeWeaponProjectile"));
-	if (!ProjectileRow && WeaponProjectileTable && !ProjectileProfileId.IsNone())
-	{
-		ProjectileRow = WeaponProjectileTable->FindRow<FWeaponProjectileRow>(ProjectileProfileId, TEXT("InitializeWeaponProjectile"));
-	}
-
-	if (!ProjectileRow)
-	{
-		return;
-	}
-
-	ProjectileSpeedCmPerSec = ProjectileRow->ProjectileSpeedCmPerSec;
-	ProjectileMaxRangeCm = ProjectileRow->MaxRangeCm;
-	ProjectileStunTime = ProjectileRow->StunTime;
-
-	if (ProjectileRow->ReuseCooldown > 0.0f)
-	{
-		ReuseCooldown = ProjectileRow->ReuseCooldown;
-	}
-}
-
 void ARangedWeaponBase::ApplyFeedbackDefinition()
 {
 	if (!FeedbackDefinition)
@@ -2583,7 +2657,7 @@ void ARangedWeaponBase::ApplyFeedbackDefinition()
 
 void ARangedWeaponBase::RefreshBloomSettingsFromState()
 {
-	if (!WeaponBloomTable || BloomProfileId.IsNone())
+	if (CachedBloomRows.IsEmpty())
 	{
 		return;
 	}
@@ -2612,38 +2686,43 @@ void ARangedWeaponBase::RefreshBloomSettingsFromState()
 		}
 	}
 
-	TArray<FWeaponBloomRow*> BloomRows;
-	WeaponBloomTable->GetAllRows<FWeaponBloomRow>(TEXT("RefreshBloomSettingsFromState"), BloomRows);
-
 	const FWeaponBloomRow* BestRow = nullptr;
-	for (const FWeaponBloomRow* Row : BloomRows)
+	for (const FWeaponBloomRow& Row : CachedBloomRows)
 	{
-		if (!Row || Row->BloomProfileId != BloomProfileId || Row->MoveState != DesiredMoveState)
+		if (Row.MoveState != DesiredMoveState)
 		{
 			continue;
 		}
 
-		if (Row->AimMode == DesiredAimMode)
+		if (Row.AimMode == DesiredAimMode)
 		{
-			BestRow = Row;
+			BestRow = &Row;
 			break;
 		}
 
-		if (Row->AimMode == EWeaponAimMode::Any)
+		if (Row.AimMode == EWeaponAimMode::Any)
 		{
-			BestRow = Row;
+			BestRow = &Row;
 		}
 	}
 
-	if (!BestRow)
+	// 일치하는 자세 행이 없으면 직전 자세의 수치 대신 Core 프로필의 기본 행을 사용한다.
+	if (!BestRow && CachedDefaultBloomRow.IsSet())
 	{
-		return;
+		BestRow = &CachedDefaultBloomRow.GetValue();
 	}
+	if (BestRow)
+	{
+		ApplyBloomSettings(*BestRow);
+	}
+}
 
-	BloomMin = BestRow->MinBloom;
-	BloomMax = FMath::Max(BestRow->MaxBloom, BloomMin);
-	BloomPerShot = BestRow->IncPerShot;
-	BloomRecoveryRate = BestRow->RecoveryRate;
+void ARangedWeaponBase::ApplyBloomSettings(const FWeaponBloomRow& Row)
+{
+	BloomMin = Row.MinBloom;
+	BloomMax = FMath::Max(Row.MaxBloom, BloomMin);
+	BloomPerShot = Row.IncPerShot;
+	BloomRecoveryRate = Row.RecoveryRate;
 	BloomCurrent = FMath::Clamp(BloomCurrent, BloomMin, BloomMax);
 }
 
@@ -2655,17 +2734,36 @@ void ARangedWeaponBase::HandleAutoFire()
 		return;
 	}
 
+	if (ReuseCooldown > 0.0f && IsOnReuseCooldown())
+	{
+		// 연사 타이머가 GAS 만료보다 먼저 실행되면 다음 주기까지 기다리지 않고 남은 시간만 기다린다.
+		GetWorld()->GetTimerManager().SetTimer(AutoFireTimerHandle, this,
+			&ARangedWeaponBase::HandleAutoFire, GetAutomaticFireInterval(), true,
+			FMath::Max(GetReuseCooldownRemaining(), KINDA_SMALL_NUMBER));
+		return;
+	}
+
 	PerformAttack();
 }
 
 float ARangedWeaponBase::GetAutomaticFireInterval() const
 {
+	if (ReuseCooldown > 0.0f)
+	{
+		return ReuseCooldown;
+	}
+
 	// AttackInterval은 개별 탄환 간격이다. 두 총구가 동시에 발사되면 다음 그룹까지 두 탄환 분량을 기다린다.
 	return FMath::Max(GetEffectiveAttackInterval() * FMath::Max(LastAttackMuzzleShotCount, 1), KINDA_SMALL_NUMBER);
 }
 
 float ARangedWeaponBase::GetEffectiveAttackInterval() const
 {
+	if (ReuseCooldown > 0.0f)
+	{
+		return ReuseCooldown;
+	}
+
 	const AShooterCharacter* Shooter = Cast<AShooterCharacter>(WeaponOwner);
 	const UOutlierAbilitySystemComponent* AbilitySystem = Shooter
 		? Shooter->GetOutlierAbilitySystemComponent()
@@ -2706,6 +2804,131 @@ bool ARangedWeaponBase::CanAttack() const
 		&& !bOnPostBurstCooldown
 		&& !bIsReloading
 		&& HasUsableAmmo();
+}
+
+bool ARangedWeaponBase::CanOwnerChargeAttack() const
+{
+	if (!IsValid(WeaponOwner) || !IsValid(WeaponOwner->GetController()))
+	{
+		return false;
+	}
+	if (const AEnemyBase* Enemy = Cast<AEnemyBase>(WeaponOwner);
+		Enemy && (Enemy->IsDead() || Enemy->GetCombatState() == EEnemyCombatState::Stun
+			|| Enemy->IsAIControlSuppressed()))
+	{
+		return false;
+	}
+	const UAbilitySystemComponent* ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(WeaponOwner);
+	return !ASC || (!ASC->HasMatchingGameplayTag(OutlierGameplayTags::State::Dead())
+		&& !ASC->HasMatchingGameplayTag(OutlierGameplayTags::State::Stunned())
+		&& !ASC->HasMatchingGameplayTag(OutlierGameplayTags::State::Rebooting()));
+}
+
+uint32 ARangedWeaponBase::BeginAttackCharge(float Duration, float MaxHoldDuration)
+{
+	if (!HasAuthority() || FireMode != EWeaponFireMode::Charge || !GetWorld()
+		|| ActiveAttackChargeId != 0 || bIsAttacking || !CanOwnerChargeAttack() || !CanAttack())
+	{
+		return 0;
+	}
+
+	if (++NextAttackChargeId == 0)
+	{
+		++NextAttackChargeId;
+	}
+	ActiveAttackChargeId = NextAttackChargeId;
+	AttackChargeController = WeaponOwner->GetController();
+	const float ChargeDuration = FMath::IsFinite(Duration) ? FMath::Max(Duration, 0.0f) : 0.0f;
+	AttackChargeReadyAt = GetWorld()->GetTimeSeconds() + ChargeDuration;
+	AttackChargeExpiresAt = 0.0;
+	if (FMath::IsFinite(MaxHoldDuration) && MaxHoldDuration > 0.0f)
+	{
+		// 만료 콜백은 시작한 요청만 닫는다. Release도 서버 시각으로 같은 경계를 검사한다.
+		AttackChargeExpiresAt = AttackChargeReadyAt + MaxHoldDuration;
+		GetWorld()->GetTimerManager().SetTimer(AttackChargeExpirationTimer,
+			FTimerDelegate::CreateUObject(this, &ARangedWeaponBase::ExpireAttackCharge, ActiveAttackChargeId),
+			ChargeDuration + MaxHoldDuration, false);
+	}
+	return ActiveAttackChargeId;
+}
+
+void ARangedWeaponBase::ExpireAttackCharge(uint32 ChargeId)
+{
+	if (!IsAttackChargeActive(ChargeId) || !GetWorld())
+	{
+		return;
+	}
+
+	const double Remaining = AttackChargeExpiresAt - GetWorld()->GetTimeSeconds();
+	if (Remaining > 0.0)
+	{
+		GetWorld()->GetTimerManager().SetTimer(AttackChargeExpirationTimer,
+			FTimerDelegate::CreateUObject(this, &ARangedWeaponBase::ExpireAttackCharge, ChargeId),
+			FMath::Max(static_cast<float>(Remaining), UE_KINDA_SMALL_NUMBER), false);
+		return;
+	}
+
+	CancelAttackCharge(ChargeId);
+}
+
+bool ARangedWeaponBase::IsAttackChargeActive(uint32 ChargeId) const
+{
+	return HasAuthority() && FireMode == EWeaponFireMode::Charge
+		&& ChargeId != 0 && ChargeId == ActiveAttackChargeId;
+}
+
+bool ARangedWeaponBase::IsAttackChargeReady(uint32 ChargeId) const
+{
+	if (!IsAttackChargeActive(ChargeId) || !GetWorld())
+	{
+		return false;
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	return Now >= AttackChargeReadyAt && (AttackChargeExpiresAt <= 0.0 || Now < AttackChargeExpiresAt);
+}
+
+bool ARangedWeaponBase::FireAttackCharge(uint32 ChargeId)
+{
+	if (!IsAttackChargeReady(ChargeId) || RequestedAttackChargeId != 0 || bIsAttacking || !CanAttack())
+	{
+		return false;
+	}
+	if (!CanOwnerChargeAttack() || AttackChargeController.Get() != WeaponOwner->GetController())
+	{
+		CancelAttackCharge(ChargeId);
+		return false;
+	}
+
+	// 기존 발사 경로를 사용하되, 이 호출 중에만 해당 차징 ID의 사격을 허용한다.
+	TGuardValue<uint32> Request(RequestedAttackChargeId, ChargeId);
+	StartAttack();
+	if (LastFiredAttackChargeId == ChargeId)
+	{
+		return true;
+	}
+	CancelAttackCharge(ChargeId);
+	return false;
+}
+
+bool ARangedWeaponBase::ReleaseAttackCharge(uint32 ChargeId)
+{
+	if (FireAttackCharge(ChargeId))
+	{
+		return true;
+	}
+	CancelAttackCharge(ChargeId);
+	return false;
+}
+
+bool ARangedWeaponBase::CancelAttackCharge(uint32 ChargeId)
+{
+	if (!IsAttackChargeActive(ChargeId))
+	{
+		return false;
+	}
+	StopAttack();
+	return true;
 }
 
 float ARangedWeaponBase::GetAttackRetryDelay() const
@@ -2782,7 +3005,7 @@ void ARangedWeaponBase::StartAttack()
 		return;
 	}
 
-	if (!CanAttack())
+	if (!CanAttack() || (FireMode == EWeaponFireMode::Charge && !IsAttackChargeReady(RequestedAttackChargeId)))
 	{
 		return;
 	}
@@ -2825,11 +3048,15 @@ void ARangedWeaponBase::StartAttack()
 void ARangedWeaponBase::StopAttack()
 {
 	Super::StopAttack();
+	ActiveAttackChargeId = 0;
+	AttackChargeController.Reset();
+	AttackChargeExpiresAt = 0.0;
 	PreservedAttackReadyAt = 0.0;
 	LastAttackGroupReadyAt = 0.0;
 
 	if (GetWorld())
 	{
+		GetWorld()->GetTimerManager().ClearTimer(AttackChargeExpirationTimer);
 		GetWorld()->GetTimerManager().ClearTimer(AutoFireTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(AttackCooldownTimerHandle);
 	}
@@ -3107,7 +3334,12 @@ bool ARangedWeaponBase::HasTargetAttemptPathFrom(const AActor* Target, const FVe
 
 void ARangedWeaponBase::PerformAttack()
 {
-	if (!HasAuthority())
+	const bool bChargedShot = FireMode == EWeaponFireMode::Charge;
+	if (!HasAuthority() || (bChargedShot && !IsAttackChargeReady(RequestedAttackChargeId)))
+	{
+		return;
+	}
+	if (ReuseCooldown > 0.0f && IsOnReuseCooldown())
 	{
 		return;
 	}
@@ -3200,18 +3432,29 @@ void ARangedWeaponBase::PerformAttack()
 			}
 		}
 
-		if (LastAttackMuzzleShotCount == 0)
+		if (!bChargedShot)
 		{
-			StealthSession = BeginStealthAttack();
-		}
-		ConsumeAmmo();
-		if (AEnemyBase* Enemy = Cast<AEnemyBase>(WeaponOwner))
-		{
-			Enemy->NotifyTargetAttackShotConsumed();
+			if (LastAttackMuzzleShotCount == 0)
+			{
+				StealthSession = BeginStealthAttack();
+			}
+			ConsumeAmmo();
+			if (AEnemyBase* Enemy = Cast<AEnemyBase>(WeaponOwner))
+			{
+				Enemy->NotifyTargetAttackShotConsumed();
+			}
 		}
 		FireShotFromMuzzle(MuzzleSocket, LastAttackMuzzleShotCount == 0, StealthSession);
+		if (bChargedShot && LastFiredAttackChargeId != RequestedAttackChargeId)
+		{
+			continue;
+		}
 		++CurrentBurstShotCount;
 		++LastAttackMuzzleShotCount;
+		if (bChargedShot)
+		{
+			break;
+		}
 	}
 
 	if (LastAttackMuzzleShotCount <= 0)
@@ -3220,7 +3463,8 @@ void ARangedWeaponBase::PerformAttack()
 		return;
 	}
 
-	LastAttackGroupReadyAt = GetWorld()->GetTimeSeconds() + GetAutomaticFireInterval();
+	LastAttackGroupReadyAt = ReuseCooldown > 0.0f ? 0.0
+		: GetWorld()->GetTimeSeconds() + GetAutomaticFireInterval();
 
 	if (bIndependentMuzzleShots)
 	{
@@ -3253,6 +3497,10 @@ void ARangedWeaponBase::PerformAttack()
 	{
 		StopAttack();
 		StartPostBurstCooldown();
+	}
+	else if (bChargedShot)
+	{
+		ReleaseAttack();
 	}
 
 	if (!bInfiniteAmmo && CurrentAmmo == 0 && CanReload())

@@ -27,6 +27,7 @@
 #include "Interaction/InteractableComponent.h"
 #include "Weapon/WeaponCoreRow.h"
 #include "Weapon/WeaponRangeRow.h"
+#include "Weapon/OutlierWeaponDataSettings.h"
 #include "Shooter/Anim/ProceduralAnimValues.h"
 #include "Materials/MaterialInterface.h"
 #include "TimerManager.h"
@@ -176,6 +177,7 @@ void AWeaponBase::EnsureWeaponDataInitialized()
 
 void AWeaponBase::InitializeFromDataTables()
 {
+	FName CoreRangeProfileId;
 	if (const FWeaponCoreRow* CoreRow = WeaponCoreRow.GetRow<FWeaponCoreRow>(TEXT("InitializeWeaponCore")))
 	{
 		if (!CoreRow->WeaponId.IsNone())
@@ -183,12 +185,16 @@ void AWeaponBase::InitializeFromDataTables()
 			WeaponName = CoreRow->WeaponId;
 		}
 
-		WeaponType = CoreRow->WeaponType;
+		if (CoreRow->WeaponType != EWeaponType::Unarmed)
+		{
+			WeaponType = CoreRow->WeaponType;
+		}
 		FireType = CoreRow->FireType;
 		FireMode = CoreRow->FireMode;
 		Damage = CoreRow->Damage;
 		MovementSpeedMultiplier = FMath::Max(CoreRow->GameplayMovementSpeedMultiplier, 0.0f);
-		RangeProfileId = CoreRow->RangeProfileId;
+		CoreRangeProfileId = CoreRow->RangeProfileId;
+		RangeProfileId = CoreRangeProfileId;
 
 		if (CoreRow->FireRateRpm > 0.0f)
 		{
@@ -196,13 +202,22 @@ void AWeaponBase::InitializeFromDataTables()
 		}
 	}
 
-	InitializeRangeFromDataTable();
+	InitializeRangeFromDataTable(CoreRangeProfileId);
 }
 
-void AWeaponBase::InitializeRangeFromDataTable()
+void AWeaponBase::InitializeRangeFromDataTable(FName CoreRangeProfileId)
 {
-	const FWeaponRangeRow* RangeRow = WeaponRangeRow.GetRow<FWeaponRangeRow>(TEXT("InitializeWeaponRange"));
-	if (!RangeRow && WeaponRangeTable && !RangeProfileId.IsNone())
+	const TCHAR* Context = TEXT("InitializeWeaponRange");
+	// Core 프로필이 지정된 무기는 해당 프로필을 우선하고, Core가 없는 무기는 BP 설정을 사용한다.
+	const bool bUseCoreRange = !CoreRangeProfileId.IsNone();
+	if (bUseCoreRange && !CoreRangeTable)
+	{
+		CoreRangeTable = GetDefault<UOutlierWeaponDataSettings>()->RangeTable.LoadSynchronous();
+	}
+	const FWeaponRangeRow* RangeRow = bUseCoreRange
+		? (CoreRangeTable ? CoreRangeTable->FindRow<FWeaponRangeRow>(CoreRangeProfileId, Context) : nullptr)
+		: WeaponRangeRow.GetRow<FWeaponRangeRow>(Context);
+	if (!bUseCoreRange && !RangeRow && WeaponRangeTable && !RangeProfileId.IsNone())
 	{
 		RangeRow = WeaponRangeTable->FindRow<FWeaponRangeRow>(RangeProfileId, TEXT("InitializeWeaponRange"));
 	}
@@ -580,8 +595,10 @@ void AWeaponBase::BeginPlay()
 	CachedVisualSubsystem = GetWorld()->GetSubsystem<UVisualEventSubsystem>();
 	if (!ImpactAudioContextTag.IsValid())
 	{
+		// 레이저 타입 분리 후에도 전용 태그가 없는 무기의 기존 명중음을 유지한다.
+		const bool bUsesRifleImpactAudio = WeaponType == EWeaponType::Rifle || WeaponType == EWeaponType::Laser;
 		const TCHAR* Context = WeaponType == EWeaponType::Pistol ? TEXT("Audio.Context.Player.01.Type.Pistol.Hit")
-			: WeaponType == EWeaponType::Rifle ? TEXT("Audio.Context.Player.01.Type.Rifle.Hit")
+			: bUsesRifleImpactAudio ? TEXT("Audio.Context.Player.01.Type.Rifle.Hit")
 			: WeaponType == EWeaponType::Melee ? TEXT("Audio.Context.Player.01.Type.Melee.Hit") : nullptr;
 		if (Context)
 		{

@@ -33,7 +33,8 @@ enum class EWeaponType : uint8
 	Unarmed,
 	Pistol,
 	Rifle,
-	Melee
+	Melee,
+	Laser
 };
 
 UCLASS(Abstract)
@@ -143,6 +144,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
 	TObjectPtr<UDataTable> WeaponRangeTable;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> CoreRangeTable;
+
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Data")
 	FName RangeProfileId;
 
@@ -183,7 +187,7 @@ protected:
 	virtual void EnsureWeaponDataInitialized();
 	void AddWeaponTraceIgnoredActors(FCollisionQueryParams& Params) const;
 	virtual void InitializeFromDataTables();
-	virtual void InitializeRangeFromDataTable();
+	void InitializeRangeFromDataTable(FName CoreRangeProfileId);
 
 	void SetEquippedCollisionEnabled(bool bEnabled);
 	void SetPickupPresentation();
