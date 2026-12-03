@@ -51,9 +51,12 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "Setting|Input")
 	TObjectPtr<UTextBlock> InputResultText;
 
-	// 키 목록 Host 밖에 배치한다. 행의 레이아웃/스타일은 WBP에서 소유한다.
+	// 두 설정 행을 키 목록 Host 밖에 배치한다. 레이아웃은 WBP에서 소유한다.
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Setting|Input")
 	TObjectPtr<USprintInputModeWidget> SprintModeRow;
+
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Setting|Input")
+	TObjectPtr<USprintInputModeWidget> FlightModeRow;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Setting|Input")
 	TObjectPtr<UOutlierInputBindingTable> InputBindingTable;
@@ -106,7 +109,8 @@ protected:
 private:
 	friend class FSettingInputRebindPreProcessor;
 	friend struct FInputSettingsPresentationTestAccess;
-	void RefreshSprintInputModeRow();
+	void RefreshModeRows();
+
 	void RefreshDisplayedInputRows();
 	void RefreshInputScrollBarVisibility();
 	void HandleInputSettingsContextChanged(EOutlierPlayerRole Role);

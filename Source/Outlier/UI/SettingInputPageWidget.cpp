@@ -54,8 +54,12 @@ USettingInputPageWidget::USettingInputPageWidget(const FObjectInitializer& Objec
 void USettingInputPageWidget::NativePreConstruct()
 {
 	Super::NativePreConstruct();
+	if (FlightModeRow)
+	{
+		FlightModeRow->SetPartnerFlightModeRow();
+	}
 	if (IsDesignTime()) RebuildInputBindingList();
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 }
 
 void USettingInputPageWidget::NativeConstruct()
@@ -71,7 +75,7 @@ void USettingInputPageWidget::NativeConstruct()
 	}
 	if (InputBindingTable) InputBindingTable->OnRowsChanged.AddUObject(this, &ThisClass::RebuildInputBindingList);
 	RefreshInputScrollBarVisibility();
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 }
 
 void USettingInputPageWidget::ActivatePage()
@@ -85,14 +89,14 @@ void USettingInputPageWidget::ActivatePage()
 	}
 	if (!bInputBindingListBuilt) RebuildInputBindingList();
 	else RefreshDisplayedInputRows();
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 	Super::ActivatePage();
 }
 
 void USettingInputPageWidget::DeactivatePage()
 {
 	bInputPageActive = false;
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 	if (MouseSensitivityWidget) MouseSensitivityWidget->ConfirmPendingValue();
 	ClearInputBindingInteractionState(true);
 	Super::DeactivatePage();
@@ -101,7 +105,13 @@ void USettingInputPageWidget::DeactivatePage()
 void USettingInputPageWidget::NativeDestruct()
 {
 	bInputPageActive = false;
-	if (SprintModeRow) SprintModeRow->SetSettingsContext(nullptr, EOutlierPlayerRole::None, false);
+	for (USprintInputModeWidget* ModeRow : {SprintModeRow.Get(), FlightModeRow.Get()})
+	{
+		if (ModeRow)
+		{
+			ModeRow->SetSettingsContext(nullptr, EOutlierPlayerRole::None, false);
+		}
+	}
 	if (BoundSettingsSubsystem)
 	{
 		BoundSettingsSubsystem->OnInputSettingsContextChanged.RemoveAll(this);
@@ -117,9 +127,12 @@ void USettingInputPageWidget::RebuildKeyboardFocusTargets()
 {
 	KeyboardFocusTargets.Reset();
 	if (MouseSensitivityWidget) KeyboardFocusTargets.Add(MouseSensitivityWidget);
-	if (SprintModeRow)
+	for (USprintInputModeWidget* ModeRow : {SprintModeRow.Get(), FlightModeRow.Get()})
 	{
-		if (UWidget* Target = SprintModeRow->GetKeyboardFocusTarget()) KeyboardFocusTargets.Add(Target);
+		if (UWidget* Target = ModeRow ? ModeRow->GetKeyboardFocusTarget() : nullptr)
+		{
+			KeyboardFocusTargets.Add(Target);
+		}
 	}
 	for (UInputBindingRowWidget* Row : DisplayedInputBindingRows)
 	{
@@ -149,8 +162,13 @@ bool USettingInputPageWidget::HandlePageInput(ESettingPageInput Input)
 	{
 		UWidget* Target = KeyboardFocusTargets.IsValidIndex(CurrentFocusedIndex)
 			? KeyboardFocusTargets[CurrentFocusedIndex].Get() : nullptr;
-		if (Target && SprintModeRow && Target == SprintModeRow->GetKeyboardFocusTarget())
-			return SprintModeRow->CycleMode();
+		for (USprintInputModeWidget* ModeRow : {SprintModeRow.Get(), FlightModeRow.Get()})
+		{
+			if (Target && ModeRow && Target == ModeRow->GetKeyboardFocusTarget())
+			{
+				return ModeRow->CycleMode();
+			}
+		}
 	}
 	if (Input == ESettingPageInput::Confirm)
 	{
@@ -185,10 +203,14 @@ bool USettingInputPageWidget::HandlePageKeyDown(const FKeyEvent& KeyEvent)
 void USettingInputPageWidget::HandlePagePointerDown(const FPointerEvent& PointerEvent)
 {
 	Super::HandlePagePointerDown(PointerEvent);
-	if (SprintModeRow && SprintModeRow->IsVisible()
-		&& SprintModeRow->GetCachedGeometry().IsUnderLocation(PointerEvent.GetScreenSpacePosition()))
+	for (USprintInputModeWidget* ModeRow : {SprintModeRow.Get(), FlightModeRow.Get()})
 	{
-		CurrentFocusedIndex = KeyboardFocusTargets.IndexOfByKey(SprintModeRow->GetKeyboardFocusTarget());
+		if (ModeRow && ModeRow->IsVisible()
+			&& ModeRow->GetCachedGeometry().IsUnderLocation(PointerEvent.GetScreenSpacePosition()))
+		{
+			CurrentFocusedIndex = KeyboardFocusTargets.IndexOfByKey(ModeRow->GetKeyboardFocusTarget());
+			break;
+		}
 	}
 	if (!IsPointerOverInputBindingRow(PointerEvent)) ClearInputBindingInteractionState(true);
 	else if (KeyboardFocusTargets.IsValidIndex(CurrentFocusedIndex))
@@ -246,7 +268,7 @@ void USettingInputPageWidget::RefreshDisplayedInputRows()
 	}
 	ApplyInputBindingRowPadding();
 	RefreshInputScrollBarVisibility();
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 	RefreshInputBindingDisplayedKeys();
 	RebuildKeyboardFocusTargets();
 	CurrentFocusedIndex = KeyboardFocusTargets.IndexOfByKey(PreviousFocus);
@@ -295,16 +317,23 @@ void USettingInputPageWidget::ApplyInputBindingRowPadding()
 	}
 }
 
-void USettingInputPageWidget::RefreshSprintInputModeRow()
+void USettingInputPageWidget::RefreshModeRows()
 {
-	if (SprintModeRow) SprintModeRow->SetSettingsContext(BoundSettingsSubsystem, DisplayedRole, bInputPageActive);
+	for (USprintInputModeWidget* ModeRow : {SprintModeRow.Get(), FlightModeRow.Get()})
+	{
+		if (ModeRow)
+		{
+			ModeRow->SetSettingsContext(BoundSettingsSubsystem, DisplayedRole, bInputPageActive);
+		}
+	}
 }
+
 void USettingInputPageWidget::HandleInputSettingsContextChanged(EOutlierPlayerRole Role)
 {
 	ClearInputBindingInteractionState(true);
 	DisplayedRole = Role;
 	if (bInputBindingListBuilt) RefreshDisplayedInputRows();
-	else RefreshSprintInputModeRow();
+	else RefreshModeRows();
 }
 
 void USettingInputPageWidget::HandleInputBindingRowHovered(

@@ -24,7 +24,24 @@ void UOutlierInputUserSettings::Serialize(FArchive& Ar)
 		// 한 역할의 손상된 값 때문에 다른 역할이나 기존 키 프로필을 초기화하지 않는다.
 		ShooterSprintInputMode = NormalizeSprintInputMode(ShooterSprintInputMode, EOutlierSprintInputMode::Hold);
 		PartnerSprintInputMode = NormalizeSprintInputMode(PartnerSprintInputMode);
+		PartnerFlightMode = GetPartnerFlightMode();
 	}
+}
+
+EOutlierPartnerFlightMode UOutlierInputUserSettings::GetPartnerFlightMode() const
+{
+	return PartnerFlightMode == EOutlierPartnerFlightMode::FreeMove
+		? EOutlierPartnerFlightMode::FreeMove : EOutlierPartnerFlightMode::AltitudeHold;
+}
+
+bool UOutlierInputUserSettings::SetPartnerFlightMode(EOutlierPartnerFlightMode Mode)
+{
+	if (Mode != EOutlierPartnerFlightMode::AltitudeHold && Mode != EOutlierPartnerFlightMode::FreeMove)
+	{
+		return false;
+	}
+	PartnerFlightMode = Mode;
+	return true;
 }
 
 EOutlierSprintInputMode UOutlierInputUserSettings::GetSprintInputMode(EOutlierPlayerRole Role) const

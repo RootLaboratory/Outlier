@@ -515,16 +515,16 @@ protected:
 	void StopSyncMove();
 	void ToggleAccelerate();
 	void ReleaseAccelerate();
-	void BindAccelerateInputSettings();
-	void UnbindAccelerateInputSettings();
+	void BindLocalInputSettings();
+	void UnbindLocalInputSettings();
 	void HandleAccelerateContextChanged(EOutlierPlayerRole SettingsRole);
 	UFUNCTION()
 	void HandleAccelerateModeChanged(EOutlierPlayerRole SettingsRole, EOutlierSprintInputMode Mode);
 	UFUNCTION()
 	void HandleAccelerateMappingsRebuilt();
 	UFUNCTION()
-	void HandleAccelerateSettingsInitialized(const UEnhancedInputUserSettings* Settings);
-	TWeakObjectPtr<ULocalPlayerSettingsSubsystem> AccelerateSettings;
+	void HandleLocalInputSettingsInitialized(const UEnhancedInputUserSettings* Settings);
+	TWeakObjectPtr<ULocalPlayerSettingsSubsystem> LocalInputSettings;
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> AccelerateInputSubsystem;
 	TArray<FKey> AccelerateInputKeys;
 	TArray<FKey> AttackInputKeys;
@@ -543,8 +543,6 @@ protected:
 	UFUNCTION()
 	void OnRep_AccelerateInputEpoch();
 	void ApplyAccelerateInput(bool bAccelerate);
-	void FreeMove();
-	void StopFreeMove();
 	void VerticalMove(const FInputActionValue& Value);
 	void StopVerticalMove();
 	void SetBoundaryOutside(bool bOutside);
@@ -553,9 +551,12 @@ protected:
 	UPartnerHackComponent* GetRuntimeHackComponent() const;
 	UPartnerEMPComponent* GetRuntimeEMPComponent() const;
 
-	void SetMoveMode(EPartnerMoveMode NewMode);
+	void HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode Mode);
+	void RestoreManualMoveMode();
+	static bool IsManualMoveMode(EPartnerMoveMode Mode);
+	EPartnerMoveMode PreferredManualMoveMode = EPartnerMoveMode::Normal;
+	bool bHasLocalFlightPreference = false;
 	void ApplyMoveMode(EPartnerMoveMode NewMode);
-	bool CanApplyMoveMode(EPartnerMoveMode NewMode) const;
 	void ApplyAccelerateState(bool bNewAccelerate);
 	void RefreshMovementLoopAudio();
 	void StartBoostNoiseTimer();
@@ -566,7 +567,7 @@ protected:
 	void CleanupBoostVFXComponents();
 
 	UFUNCTION(Server, Reliable)
-	void ServerSetMoveMode(EPartnerMoveMode NewMode);
+	void ServerSetManualMoveMode(EPartnerMoveMode NewMode);
 
 	UFUNCTION(Server, Reliable)
 	void ServerSetAccelerate(bool bNewAccelerate, uint32 Request, uint32 Epoch);

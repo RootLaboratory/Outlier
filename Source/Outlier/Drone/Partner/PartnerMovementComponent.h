@@ -123,7 +123,6 @@ public:
 	void ReleaseCameraAssistInput();
 	void ResetAutoFollowForOwnerChange();
 	void SetSyncMove(bool SyncMove);
-	void SetFreeMove(bool FreeMove);
 	virtual void SetMoveInput(const FVector2D& MoveInput) override;
 	virtual void SetVerticalInput(float Axis) override;
 	void OnMoveModeChanged(EPartnerMoveMode NewMode);

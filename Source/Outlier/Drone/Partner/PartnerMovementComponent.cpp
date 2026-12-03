@@ -215,7 +215,8 @@ void UPartnerMovementComponent::StopAutoFollow()
 	}
 	if (IsAutoFollowMoveMode())
 	{
-		PartnerCharacter->ApplyMoveMode(EPartnerMoveMode::Normal);
+		PartnerCharacter->ApplyMoveMode(PartnerCharacter->CanAcceptInput()
+			? PartnerCharacter->PreferredManualMoveMode : EPartnerMoveMode::Normal);
 	}
 	if (!bWasActive && PartnerCharacter && PartnerCharacter->HasAuthority())
 	{
@@ -232,9 +233,7 @@ void UPartnerMovementComponent::ResetMovementInput()
 	StopAutoFollow();
 	if (PartnerCharacter)
 	{
-		// RepNotify는 관찰자에서도 실행된다. 소유자가 아닌 복제 Pawn은 RPC를 보내지 않는다.
-		if (PartnerCharacter->HasAuthority() || PartnerCharacter->IsLocallyControlled()) SetFreeMove(false);
-		else PartnerCharacter->ApplyMoveMode(EPartnerMoveMode::Normal);
+		PartnerCharacter->RestoreManualMoveMode();
 	}
 	ClearFlightInput();
 	if (PartnerCharacter) PartnerCharacter->ConsumeMovementInputVector();
@@ -321,25 +320,6 @@ void UPartnerMovementComponent::SetSyncMove(bool SyncMove)
 	}
 }
 
-void UPartnerMovementComponent::SetFreeMove(bool FreeMove)
-{
-	if (!PartnerCharacter || IsAutoFollowMoveMode())
-	{
-		return;
-	}
-
-	const EPartnerMoveMode TargetMode = FreeMove
-		? EPartnerMoveMode::FreeMove
-		: EPartnerMoveMode::Normal;
-
-	if (PartnerCharacter->MoveMode == TargetMode)
-	{
-		return;
-	}
-
-	PartnerCharacter->SetMoveMode(TargetMode);
-}
-
 void UPartnerMovementComponent::SetMoveInput(const FVector2D& MoveInput)
 {
 	Super::SetMoveInput(IsAutoFollowMoveMode() ? FVector2D::ZeroVector : MoveInput);
@@ -410,6 +390,12 @@ void UPartnerMovementComponent::OnReplicatedMoveMode()
 		else if (IsAutoFollowMoveMode() && !GetFollowInput(PartnerCharacter->MoveMode).bActive)
 		{
 			PartnerCharacter->MoveMode = EPartnerMoveMode::Normal;
+		}
+		// 현재 소유자의 선택이 먼저 적용된 경우 늦게 도착한 수동 모드가 이를 덮지 않는다.
+		if (PartnerCharacter->bHasLocalFlightPreference && PartnerCharacter->CanAcceptInput()
+			&& APartnerCharacter::IsManualMoveMode(PartnerCharacter->MoveMode))
+		{
+			PartnerCharacter->MoveMode = PartnerCharacter->PreferredManualMoveMode;
 		}
 	}
 	OnMoveModeChanged(PartnerCharacter->MoveMode);
