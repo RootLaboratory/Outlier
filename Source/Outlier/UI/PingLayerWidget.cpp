@@ -8,7 +8,6 @@
 #include "GameFramework/GameStateBase.h"
 #include "MainUIBase.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "UObject/ConstructorHelpers.h"
 
 namespace
 {
@@ -22,9 +21,6 @@ const FName IsRemotePingParameter(TEXT("IsRemotePing"));
 UPingLayerWidget::UPingLayerWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> DefaultMarkerMaterial(
-		TEXT("/Game/Material/Widget/M_PingMarker.M_PingMarker"));
-	PingMarkerMaterial = DefaultMarkerMaterial.Get();
 	HudPresentation.bKeepBehindCamera = true;
 	// 핑은 UI 마커라 거리와 상관없이 같은 크기로 보인다. 원근 스케일을 끈다.
 	HudPresentation.MinScale = 1.0f;
@@ -43,13 +39,11 @@ void UPingLayerWidget::NativeOnInitialized()
 	Super::NativeOnInitialized();
 	SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 
-	UTexture* MarkerTexture = nullptr;
-	if (PingMarkerMaterial && PingMarkerMaterial->GetTextureParameterValue(
-		FHashedMaterialParameterInfo(PingMarkerTextureParameter), MarkerTexture) && MarkerTexture)
+	if (PingMarkerMaterial)
 	{
 		for (UImage* Image : { ShooterPingImage.Get(), PartnerPingImage.Get() })
 		{
-			if (Image && Image->GetBrush().GetResourceObject() == MarkerTexture)
+			if (Image)
 			{
 				Image->SetBrushFromMaterial(PingMarkerMaterial);
 			}

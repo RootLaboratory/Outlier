@@ -56,7 +56,8 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "Ping")
 	TObjectPtr<UImage> PartnerPingImage;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Ping")
+	// 위젯 블루프린트 클래스 기본값에서 두 핑 이미지에 적용할 UI 머티리얼을 지정한다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ping")
 	TObjectPtr<UMaterialInterface> PingMarkerMaterial;
 
 	// 핑을 찍은 플레이어와 다른 화면에서 사용할 색상.
