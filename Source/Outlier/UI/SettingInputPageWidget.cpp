@@ -178,7 +178,7 @@ bool USettingInputPageWidget::ApplyDefaultSettings()
 	}
 
 	if (MouseSensitivityWidget) MouseSensitivityWidget->RefreshFromSettings();
-	RefreshSprintInputModeRow();
+	RefreshModeRows();
 	RefreshInputBindingDisplayedKeys();
 	SetInputResult(bApplied ? InputResetText : InputRebindFailedText,
 		bApplied ? InputResultSuccessColor : InputResultFailureColor);
