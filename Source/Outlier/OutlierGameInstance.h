@@ -13,6 +13,7 @@
  */
 
 class ULoadingWidget;
+class FInternetAddr;
 class UNetDriver;
 class UWorld;
 class UGameViewportClient;
@@ -27,6 +28,21 @@ class OUTLIER_API UOutlierGameInstance : public UGameInstance
 public:
 	virtual void Init() override;
 	virtual void Shutdown() override;
+#if WITH_EDITOR
+	virtual FGameInstancePIEResult StartPlayInEditorGameInstance(
+		ULocalPlayer* LocalPlayer, const FGameInstancePIEParameters& Params) override;
+#endif
+
+	bool ShouldStartIpListenHostFromTitle() const;
+	void RequestIpListenHost();
+	bool IsIpListenHostStarting() const { return PendingIpListenPort != 0; }
+	bool IsTitleConnectionPending() const { return IsIpListenHostStarting() || bPieListenJoinPending; }
+	bool ShouldRejoinPieListenHostFromTitle() const;
+	void RequestPieListenHostRejoin();
+	bool ConsumePieListenLobbyRequest(const UWorld* World);
+	FText GetTitleConnectionStatus() const;
+	FSimpleMulticastDelegate OnTitleConnectionStatusChanged;
+	TMulticastDelegate<void(UWorld*)> OnTitleLobbyConnectionReady;
 
 	void NotifyArenaHandoffStarted(const FString& ArenaUrl);
 	void NotifyListenReconnectToken(const FGuid& Token);
@@ -53,7 +69,15 @@ private:
 	bool bTitleReturnTravelRequested = false;
 	double TitleReturnDeadlineSeconds = 0.0;
 
+	static FString GetTitleMapPackage();
+	static bool IsTitleWorld(const UWorld* World);
 	void HandlePostLoadMap(UWorld* LoadedWorld);
+	void FinalizeIpListenHostAfterMapLoad(UWorld* LoadedWorld);
+	void FailIpListenHost(const FText& Reason);
+#if WITH_EDITOR
+	void RememberPieListenHost(UWorld* LoadedWorld);
+#endif
+	void FailPieListenHostRejoin();
 	void HandlePreLoadMap(const FWorldContext& LoadingWorldContext, const FString& MapName);
 	void HandleNetworkFailure(
 		UWorld* World,
@@ -83,6 +107,12 @@ public:
 private:
 
 	bool bTriedConnect = false;
+	int32 InitialPieListenPort = 0;
+	int32 PendingIpListenPort = 0;
+	FText IpListenHostFailure;
+	TSharedPtr<const FInternetAddr> InitialPieListenHostAddress;
+	bool bPieListenJoinPending = false;
+	FText PieListenJoinFailure;
 	bool bQuitAfterExplicitLeave = false;
 	bool bArenaWorkerTravelRequested = false;
 	bool bArenaHandoffActive = false;

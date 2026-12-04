@@ -1,7 +1,10 @@
 #include "UI/TitleButtonsWidget.h"
 #include "Audio/OutlierAudioFeedback.h"
 
+#include "Blueprint/WidgetTree.h"
 #include "Components/Button.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
 
 namespace
 {
@@ -45,6 +48,55 @@ void UTitleButtonsWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 	ApplySelection();
+}
+
+void UTitleButtonsWidget::SetIpListenHostStatus(const FText& Status)
+{
+	if (!Status.IsEmpty())
+	{
+		CreateIpListenHostStatus();
+	}
+	if (IpListenHostStatus)
+	{
+		IpListenHostStatus->SetText(Status);
+		IpListenHostStatus->SetVisibility(Status.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+}
+
+void UTitleButtonsWidget::CreateIpListenHostStatus()
+{
+	if (IpListenHostStatus || !ExitButton || !WidgetTree)
+	{
+		return;
+	}
+
+	// 안내 문구만 메뉴 아래에 표시한다. 기존 버튼과 방향키 이동 순서는 그대로 사용한다.
+	UPanelWidget* Parent = ExitButton->GetParent();
+	while (Parent && !Parent->IsA<UVerticalBox>())
+	{
+		Parent = Parent->GetParent();
+	}
+	UVerticalBox* ButtonList = Cast<UVerticalBox>(Parent);
+	if (!ButtonList)
+	{
+		return;
+	}
+
+	IpListenHostStatus = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("IpListenHostStatus"));
+	TArray<UWidget*> ExitWidgets;
+	UWidgetTree::GetChildWidgets(ExitButton, ExitWidgets);
+	for (const UWidget* Widget : ExitWidgets)
+	{
+		if (const UTextBlock* ExitLabel = Cast<UTextBlock>(Widget))
+		{
+			IpListenHostStatus->SetColorAndOpacity(ExitLabel->GetColorAndOpacity());
+			IpListenHostStatus->SetShadowColorAndOpacity(ExitLabel->GetShadowColorAndOpacity());
+			IpListenHostStatus->SetShadowOffset(ExitLabel->GetShadowOffset());
+			break;
+		}
+	}
+	IpListenHostStatus->SetAutoWrapText(true);
+	ButtonList->AddChildToVerticalBox(IpListenHostStatus);
 }
 
 bool UTitleButtonsWidget::HandleUILayerEscape_Implementation()
@@ -131,10 +183,16 @@ void UTitleButtonsWidget::MoveSelection(int32 Step)
 	const ETitleButtonAction PreviousAction = SelectedAction;
 	const int32 Index = (static_cast<int32>(SelectedAction) + Step + TitleButtonCount) % TitleButtonCount;
 	SelectAction(static_cast<ETitleButtonAction>(Index));
-	if (SelectedAction != PreviousAction) OutlierAudioFeedback::MenuNavigate(this);
+	if (SelectedAction != PreviousAction)
+	{
+		OutlierAudioFeedback::MenuNavigate(this);
+	}
 	if (UButton* Button = GetButton(SelectedAction))
 	{
-		if (APlayerController* Player = GetOwningPlayer()) Button->SetUserFocus(Player);
+		if (APlayerController* Player = GetOwningPlayer())
+		{
+			Button->SetUserFocus(Player);
+		}
 	}
 }
 

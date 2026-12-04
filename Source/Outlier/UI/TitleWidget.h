@@ -25,6 +25,7 @@ public:
 	virtual void NativeOnInitialized() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
+	void OpenLobbyAfterPieListenRejoin();
 
 protected:
 	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
@@ -55,6 +56,8 @@ protected:
 
 private:
 	void HandleTitleButtonAction(ETitleButtonAction Action);
+	void HandleTitleLobbyConnectionReady(UWorld* ReadyWorld);
+	void RefreshTitleConnectionStatus();
 	void PushLobbyLayer();
 	void PushCreditLayer();
 	void PushSettingLayer();

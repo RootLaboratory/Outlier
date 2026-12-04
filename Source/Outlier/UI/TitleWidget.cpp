@@ -7,6 +7,7 @@
 #include "Engine/LocalPlayer.h"
 #include "FrontendPlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "OutlierGameInstance.h"
 #include "UI/CreditWidget.h"
 #include "UI/LocalPlayerUILayerSubsystem.h"
 #include "UI/LobbyWidget.h"
@@ -31,6 +32,12 @@ void UTitleWidget::NativeOnInitialized()
 void UTitleWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
+	if (UOutlierGameInstance* Instance = Cast<UOutlierGameInstance>(GetGameInstance()))
+	{
+		Instance->OnTitleConnectionStatusChanged.AddUObject(this, &UTitleWidget::RefreshTitleConnectionStatus);
+		Instance->OnTitleLobbyConnectionReady.AddUObject(this, &UTitleWidget::HandleTitleLobbyConnectionReady);
+	}
+	RefreshTitleConnectionStatus();
 	if (UOutlierAudioSubsystem* Audio = GetGameInstance()->GetSubsystem<UOutlierAudioSubsystem>())
 	{
 		FOutlierAudioPlayRequest Request;
@@ -44,6 +51,11 @@ void UTitleWidget::NativeConstruct()
 
 void UTitleWidget::NativeDestruct()
 {
+	if (UOutlierGameInstance* Instance = Cast<UOutlierGameInstance>(GetGameInstance()))
+	{
+		Instance->OnTitleConnectionStatusChanged.RemoveAll(this);
+		Instance->OnTitleLobbyConnectionReady.RemoveAll(this);
+	}
 	if (KeyHintLayerHandle.IsValid())
 	{
 		ULocalPlayer* LocalPlayer = GetOwningLocalPlayer();
@@ -116,10 +128,27 @@ bool UTitleWidget::HandleUILayerRight_Implementation()
 
 void UTitleWidget::HandleTitleButtonAction(ETitleButtonAction Action)
 {
+	UOutlierGameInstance* Instance = Cast<UOutlierGameInstance>(GetGameInstance());
+	if (Instance && Instance->IsTitleConnectionPending())
+	{
+		return;
+	}
+
 	switch (Action)
 	{
 	case ETitleButtonAction::Start:
-		PushLobbyLayer();
+		if (Instance && Instance->ShouldRejoinPieListenHostFromTitle())
+		{
+			Instance->RequestPieListenHostRejoin();
+		}
+		else if (Instance && Instance->ShouldStartIpListenHostFromTitle())
+		{
+			Instance->RequestIpListenHost();
+		}
+		else
+		{
+			PushLobbyLayer();
+		}
 		break;
 	case ETitleButtonAction::Credit:
 		PushCreditLayer();
@@ -130,6 +159,32 @@ void UTitleWidget::HandleTitleButtonAction(ETitleButtonAction Action)
 	case ETitleButtonAction::Exit:
 		RequestExit();
 		break;
+	}
+}
+
+void UTitleWidget::HandleTitleLobbyConnectionReady(UWorld* ReadyWorld)
+{
+	if (APlayerController* Player = GetOwningPlayer(); Player && Player->GetWorld() == ReadyWorld)
+	{
+		PushLobbyLayer();
+	}
+}
+
+void UTitleWidget::OpenLobbyAfterPieListenRejoin()
+{
+	if (UOutlierGameInstance* Instance = Cast<UOutlierGameInstance>(GetGameInstance());
+		Instance && Instance->ConsumePieListenLobbyRequest(GetWorld()))
+	{
+		PushLobbyLayer();
+	}
+}
+
+void UTitleWidget::RefreshTitleConnectionStatus()
+{
+	const UOutlierGameInstance* Instance = Cast<UOutlierGameInstance>(GetGameInstance());
+	if (TitleButtons && Instance)
+	{
+		TitleButtons->SetIpListenHostStatus(Instance->GetTitleConnectionStatus());
 	}
 }
 
