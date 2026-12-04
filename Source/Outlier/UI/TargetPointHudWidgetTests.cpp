@@ -40,11 +40,13 @@ bool FTargetPointHudLayoutTest::RunTest(const FString& Parameters)
 	const FVector2D HeadPivot(0.5, 1.0);
 	FVector2D PairPoint;
 	FVector2D GuidePoint;
+	FVector2D EdgeDirection;
 	bool bShowRearIndicator = false;
 	TestTrue(TEXT("A directly rear pair marker resolves"), OffscreenSettings.ResolveWorldLayout(false,
-		FVector2D::ZeroVector, FVector2D::ZeroVector, 0, 1, ViewportSize, ContentSize, 200, HeadPivot,
-		PairPoint, Scale, &bShowRearIndicator));
+		FVector2D::ZeroVector, FVector2D(1, -1), 0, 1, ViewportSize, ContentSize, 200, HeadPivot,
+		PairPoint, Scale, &bShowRearIndicator, &EdgeDirection));
 	TestTrue(TEXT("A directly rear target shows the rear indicator"), bShowRearIndicator);
+	TestEqual(TEXT("The arrow uses the final bottom edge after rear correction"), EdgeDirection, FVector2D(0, 1));
 	TestTrue(TEXT("A directly rear guide marker resolves"), OffscreenSettings.ResolveWorldLayout(false,
 		FVector2D::ZeroVector, FVector2D::ZeroVector, 0, 1, ViewportSize, ContentSize, 200, HeadPivot,
 		GuidePoint, Scale, nullptr));
@@ -119,13 +121,29 @@ bool FTargetPointHudLayoutTest::RunTest(const FString& Parameters)
 		Position, Scale, &bShowRearIndicator));
 	TestEqual(TEXT("The front offscreen icon sits inside the right padding"), Position.X, 1804.0);
 
+	constexpr double ArrowInset = 24.0;
+	for (const FVector2D Direction : { FVector2D(-1, 0), FVector2D(1, 0), FVector2D(1, -1) })
+	{
+		const FVector2D Projection = ViewportSize * 0.5 + Direction * 2000.0;
+		TestTrue(TEXT("An edge marker with room for its arrow resolves"), OffscreenSettings.ResolveWorldLayout(true,
+			Projection, FVector2D::ZeroVector, 180, 0, ViewportSize, ContentSize, 200, HeadPivot,
+			Position, Scale, nullptr, &EdgeDirection, ArrowInset));
+		TestTrue(TEXT("The arrow points toward the matching edge"), EdgeDirection.Equals(Direction.GetSafeNormal()));
+		const double Padding = Settings.ScreenPadding + ArrowInset * Scale;
+		const FVector2D BottomRight = Position + ContentSize * Scale;
+		TestTrue(TEXT("The arrow envelope fits inside the viewport padding"),
+			Position.X >= Padding - 0.01 && Position.Y >= Padding - 0.01
+			&& BottomRight.X <= ViewportSize.X - Padding + 0.01 && BottomRight.Y <= ViewportSize.Y - Padding + 0.01);
+	}
+
 	bShowRearIndicator = true;
 	const FVector2D OnScreenPoint(940, 450);
 	TestTrue(TEXT("The target resolves on screen after the rear marker"), OffscreenSettings.ResolveWorldLayout(true,
 		OnScreenPoint, FVector2D::ZeroVector, 180, 0, ViewportSize, ContentSize, 200, HeadPivot,
-		Position, Scale, &bShowRearIndicator));
+		Position, Scale, &bShowRearIndicator, &EdgeDirection, ArrowInset));
 	TestEqual(TEXT("Returning to screen uses the projected head point"), Position, FVector2D(890, 410));
 	TestFalse(TEXT("Returning to screen clears the rear indicator"), bShowRearIndicator);
+	TestEqual(TEXT("Returning to screen clears the arrow direction"), EdgeDirection, FVector2D::ZeroVector);
 	for (const FVector2D Point : { FVector2D(-200, -200), FVector2D(2000, 2000), FVector2D(0, 800) })
 	{
 		Settings.CalculateLayout(Point, FVector2D(1000, 800), FVector2D(400, 200), 1, Position, Scale);
@@ -157,8 +175,11 @@ bool FTargetPointHudLayoutTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Content belongs to HUD canvas"), Content->GetParent() && Content->GetParent()->IsA<UCanvasPanel>());
 	Hud->UpdateContent(Content, true, FVector::ZeroVector, FVector2D(64));
 	TestEqual(TEXT("Unprojectable content is hidden"), Content->GetVisibility(), ESlateVisibility::Collapsed);
-	Hud->UpdateContent(Content, false, FVector::ZeroVector, FVector2D(64));
+	EdgeDirection = FVector2D(1, 0);
+	Hud->UpdateContent(Content, false, FVector::ZeroVector, FVector2D(64), Content->HudPresentation,
+		FVector2D(0.5), nullptr, &EdgeDirection);
 	TestEqual(TEXT("Dismissed content is hidden"), Content->GetVisibility(), ESlateVisibility::Collapsed);
+	TestEqual(TEXT("Dismissed content clears the arrow direction"), EdgeDirection, FVector2D::ZeroVector);
 	Hud->Release();
 	return true;
 }

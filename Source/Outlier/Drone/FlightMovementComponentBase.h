@@ -208,6 +208,9 @@ protected:
 
 protected:
 	void ApplyMeshTilt();
+	virtual FVector2D GetMeshImpactTilt() const;
+	static FVector2D CalculateLocalImpactTilt(const FVector& LocalDirection, float TiltDegrees);
+	static float DecayImpactTilt(float Tilt, float DeltaTime, float RecoverySpeed);
 
 private:
 	bool CanUpdateMovementFeel(float DeltaTime) const;

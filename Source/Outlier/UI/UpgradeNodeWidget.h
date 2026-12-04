@@ -199,6 +199,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Fill")
 	TObjectPtr<UMaterialInterface> NodeFillMaterial;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Fill", meta = (ClampMin = "0.0", ClampMax = "1.0",
+		ToolTip = "Visual fill shown when a purchase hold starts. Does not affect hold time."))
+	float HoldFillStartProgress = 0.2f;
+
 	// 배경 텍스처를 별도로 지정할 때 사용한다. 비워 두면 Background의 기존 이미지를 유지한다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Fill")
 	TObjectPtr<UTexture2D> NodeFillTexture;

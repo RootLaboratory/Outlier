@@ -4,12 +4,26 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataTable.h"
+#include "Weapon/WeaponDataTypes.h"
 #include "WeaponRecoilRow.generated.h"
 
 USTRUCT(BlueprintType)
 struct OUTLIER_API FWeaponRecoilRow : public FTableRowBase
 {
 	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
+	FName RecoilProfileId;
+
+	// Any 행은 전체 배율과 모드별 행이 없을 때의 기본 반동을 설정한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
+	EWeaponAimMode AimMode = EWeaponAimMode::Any;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil", meta = (ClampMin = "0.0"))
+	float GameplayRecoilMultiplier = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
+	bool bApplyRecoil = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil|Control")
 	float ControlPitchPerShot = 0.0f;

@@ -188,6 +188,64 @@ bool FWallShotSharedStateTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWallShotLeanClearanceTest, "Outlier.Weapon.WallShot.LeanClearance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::EngineFilter)
+
+bool FWallShotLeanClearanceTest::RunTest(const FString& Parameters)
+{
+	FWallStateWorld Fixture;
+	if (!TestNotNull(TEXT("Collision world"), Fixture.World) || !TestNotNull(TEXT("Wall"), Fixture.Wall))
+	{
+		return false;
+	}
+	const FWeaponValues Values = ControlledProbeSettings();
+	const float Delta = 1.0f / 60.0f;
+	FWeaponWallAvoidanceState State;
+	auto Update = [&](const FWeaponWallLeanProbe& Probe, int32 Frames)
+	{
+		for (int32 Frame = 0; Frame < Frames; ++Frame)
+		{
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator::ZeroRotator, Delta, &Values, 0.0f, Probe);
+		}
+	};
+
+	for (double Side : { -1.0, 1.0 })
+	{
+		State.Reset();
+		Fixture.PlaceWall(FVector(60, Side * 20, 0), FVector(2, 5, 10), FRotator::ZeroRotator);
+		Update({}, 60);
+		TestTrue(TEXT("Unleaned side probe drives avoidance"), State.WallAvoidSideAlpha > 0.0f);
+		const FWeaponWallLeanProbe Open{ Fixture.Origin + FVector(0, Side * 30, 0),
+			Fixture.Origin + FVector(40, Side * 30, 0), FVector::ForwardVector, true };
+		Update(Open, 1);
+		TestEqual(TEXT("Open Lean removes the side target"), State.WallSideTargetAlpha, 0.0f);
+		TestTrue(TEXT("Release blends instead of snapping"), State.WallAvoidSideAlpha > 0.0f);
+		Update(Open, 360);
+		TestEqual(TEXT("Open muzzle and view return to the regular shot"), State.GetShotBlendAlpha(), 0.0f);
+
+		FWeaponWallLeanProbe Blocked = Open;
+		Blocked.Muzzle = Fixture.Origin + FVector(40, Side * 20, 0);
+		Update(Blocked, 60);
+		TestTrue(TEXT("Clear view with obstruction ahead of muzzle still drives avoidance"), State.WallMuzzleBlockTargetAlpha > 0.0f);
+		Blocked.Muzzle = Fixture.Origin + FVector(60, Side * 20, 0);
+		Update(Blocked, 1);
+		TestTrue(TEXT("Muzzle starting inside a wall is blocked"), State.WallMuzzleBlockTargetAlpha > 0.0f);
+
+		Update({}, 60);
+		TestTrue(TEXT("Releasing Lean restores normal side detection"), State.WallAvoidSideAlpha > 0.0f);
+		FWeaponWallAvoidanceSnapshot Snapshot;
+		Snapshot.ServerTime = 1.0;
+		Snapshot.State = State;
+		const FWeaponWallPredictionFrame Frame{ 1.0 + Delta, Delta, Fixture.Origin, FRotator::ZeroRotator, false, Open };
+		Update(Open, 1);
+		FWeaponWallAvoidanceState Replayed;
+		TestTrue(TEXT("Snapshot replays the recorded Lean probe"), Snapshot.Reconcile(Fixture.World, nullptr, nullptr,
+			Values, Frame.ServerTime, 0.0, MakeArrayView(&Frame, 1), Replayed));
+		TestTrue(TEXT("Replay preserves the same release"), SameState(State, Replayed));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWallShotTransformReadTest, "Outlier.Weapon.WallShot.TransformReads",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::EngineFilter)
 

@@ -161,6 +161,46 @@ bool FEnemyFirstObservationShotGateTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyRecoveryRepositionShotTest,
+	"Outlier.Enemy.Combat.RecoveryReposition.ActualShotOnce", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FEnemyRecoveryRepositionShotTest::RunTest(const FString& Parameters)
+{
+	FAttackPreparationWorld Fixture;
+	if (!Fixture.Initialize(*this))
+	{
+		return false;
+	}
+	AEnemyBase& Enemy = *Fixture.Enemy;
+	Enemy.BeginStationaryFireReposition(Fixture.Target);
+	Enemy.RequestStationaryFireReposition();
+	TestNull(TEXT("Recovery without a shot has no movement request"), Enemy.ConsumeStationaryFireRepositionRequest());
+	Fixture.ObserveTarget();
+	Enemy.BeginTargetAttackPreparation(0.0f);
+	for (int32 Step = 0; Step < 10; ++Step)
+	{
+		Enemy.UpdateTargetAttackAim(0.1f);
+	}
+	Enemy.BeginStationaryFireReposition(Fixture.Target);
+	const int32 Ammo = Enemy.GetCurrentWeapon()->GetCurrentAmmo();
+	if (!TestTrue(TEXT("Prepared gun starts shooting"), Enemy.StartAttackTarget(Fixture.Target)))
+	{
+		return false;
+	}
+	TestTrue(TEXT("The actual weapon consumes ammunition"), Enemy.GetCurrentWeapon()->GetCurrentAmmo() < Ammo);
+	Enemy.StopCurrentWeaponAttack();
+	Enemy.RememberTargetAttackRecovery(0.5f);
+	Enemy.RequestStationaryFireReposition();
+	TestFalse(TEXT("Request is ineligible before the Recover phase"), Enemy.HasStationaryFireRepositionRequest());
+	Enemy.SetAttackPhase(EEnemyAttackPhase::Recover);
+	TestTrue(TEXT("A shot during stationary fire qualifies in Recover"), Enemy.HasStationaryFireRepositionRequest());
+	Enemy.EndStationaryFireReposition(true);
+	TestEqual(TEXT("Hold exit passes the request to the movement state"), Enemy.ConsumeStationaryFireRepositionRequest(),
+		static_cast<AActor*>(Fixture.Target));
+	TestNull(TEXT("The same request cannot move twice"), Enemy.ConsumeStationaryFireRepositionRequest());
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyAttackPreparationVisibilityTest,
 	"Outlier.Enemy.AttackPreparation.VisibilityPauseAndResume",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

@@ -24,6 +24,7 @@
 #include "UI/UILayerGameplayTags.h"
 #include "UI/UILayerTypes.h"
 #include "UI/UpgradeNodeGroupWidget.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -451,7 +452,7 @@ void SOutlierShooterSuitTestToolWidget::SetSuitState(ECheckBoxState State)
 	{
 		StopAbilities();
 		RemoveGrantedRifle(OriginalStates.FindChecked(SelectedTarget->PlayerState));
-		RemoveGrantedPartnerWeapon(OriginalStates.FindChecked(SelectedTarget->PlayerState));
+		RemoveGrantedPartnerWeapons(OriginalStates.FindChecked(SelectedTarget->PlayerState));
 	}
 	SelectedTarget->ASC->SetEditorShooterSuitGrantChecks(true);
 	SelectedTarget->PlayerState->SetAcquiredSuit(State == ECheckBoxState::Checked);
@@ -512,20 +513,66 @@ bool SOutlierShooterSuitTestToolWidget::GrantSuitEquipment()
 		Status = LOCTEXT("NoRifleConfiguration", "소총 설정을 찾지 못했습니다. 맵에 ShooterRifleClass가 설정된 SuitInteraction이 필요합니다.");
 		return false;
 	}
-	AWeaponBase* PartnerWeapon = Partner->GetCurrentWeapon();
-	TSubclassOf<AWeaponBase> PartnerWeaponClass = SavedLoadout.PartnerWeaponClass;
-	if (!PartnerWeaponClass && SuitSource) PartnerWeaponClass = SuitSource->GetEditorPartnerWeaponClass();
-	if (!PartnerWeapon && (!PartnerWeaponClass || !PartnerWeaponClass->IsChildOf(ARangedWeaponBase::StaticClass())))
+	AWeaponBase* CurrentPartnerWeapon = Partner->GetCurrentWeapon();
+	ARangedWeaponBase* PartnerPistol = Cast<ARangedWeaponBase>(CurrentPartnerWeapon);
+	ALaserWeapon* PartnerLaser = Partner->GetLaserWeapon();
+	if (CurrentPartnerWeapon && (!PartnerPistol || PartnerPistol->GetFireMode() != EWeaponFireMode::SemiAuto))
 	{
-		Status = LOCTEXT("NoPartnerWeaponConfiguration", "Partner 무기 설정을 찾지 못했습니다. 장비 기록 또는 맵의 SuitInteraction에 PartnerWeaponClass가 필요합니다.");
+		Status = LOCTEXT("OccupiedPartnerPistol", "Partner 권총 슬롯에 반자동 총기가 아닌 무기가 있어 지급을 중단했습니다.");
 		return false;
 	}
-	// 양쪽 지급을 확정하기 전 실패하면 새 Partner 무기만 정리한다. 기존 장비는 건드리지 않는다.
-	AWeaponBase* PendingPartnerWeapon = nullptr;
+
+	// 이전 단일 무기 기록은 해당하는 슬롯에만 사용하고, 비어 있는 설정은 실제 슈트에서 읽는다.
+	UClass* LegacyClass = SavedLoadout.PartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PartnerPistolClass = SavedLoadout.PartnerPistolClass.Get();
+	UClass* PartnerLaserClass = SavedLoadout.PartnerLaserClass.Get();
+	if (!PartnerPistolClass)
+	{
+		PartnerPistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : (SuitSource ? SuitSource->GetEditorPartnerWeaponClass().Get() : nullptr);
+	}
+	if (!PartnerLaserClass)
+	{
+		PartnerLaserClass = bLegacyLaser ? LegacyClass : (SuitSource ? SuitSource->GetEditorPartnerLaserClass().Get() : nullptr);
+	}
+	if ((!PartnerPistol && (!PartnerPistolClass || !PartnerPistolClass->IsChildOf(ARangedWeaponBase::StaticClass())))
+		|| (!PartnerLaser && (!PartnerLaserClass || !PartnerLaserClass->IsChildOf(ALaserWeapon::StaticClass()))))
+	{
+		Status = LOCTEXT("NoPartnerWeaponConfiguration", "Partner 권총·레이저 설정을 찾지 못했습니다. 장비 기록이나 맵의 SuitInteraction 설정을 확인하세요.");
+		return false;
+	}
+
+	// 양쪽 지급을 확정하기 전 실패하면 이번에 생성한 무기만 정리한다.
+	ARangedWeaponBase* PendingPartnerPistol = nullptr;
+	ALaserWeapon* PendingPartnerLaser = nullptr;
 	ON_SCOPE_EXIT
 	{
-		if (PendingPartnerWeapon) PendingPartnerWeapon->Destroy();
+		if (PendingPartnerPistol)
+		{
+			PendingPartnerPistol->Destroy();
+		}
+		if (PendingPartnerLaser)
+		{
+			PendingPartnerLaser->Destroy();
+		}
 	};
+
+	if (!PartnerPistol)
+	{
+		PendingPartnerPistol = Cast<ARangedWeaponBase>(AWeaponBase::SpawnLoadoutWeapon(Shooter->GetWorld(), PartnerPistolClass, Partner));
+		PartnerPistol = PendingPartnerPistol;
+	}
+	if (!PartnerLaser)
+	{
+		PendingPartnerLaser = Cast<ALaserWeapon>(AWeaponBase::SpawnLoadoutWeapon(Shooter->GetWorld(), PartnerLaserClass, Partner));
+		PartnerLaser = PendingPartnerLaser;
+	}
+	if (!PartnerPistol || PartnerPistol->GetFireMode() != EWeaponFireMode::SemiAuto
+		|| !PartnerLaser || PartnerLaser->GetFireMode() != EWeaponFireMode::Charge)
+	{
+		Status = LOCTEXT("PartnerWeaponGrantFailed", "Partner 권총·레이저 생성 또는 발사 모드 확인에 실패했습니다.");
+		return false;
+	}
 
 	USkeletalMesh* FirstPersonMesh = SuitSource ? SuitSource->GetEditorShooterFirstPersonMesh() : SelectedTarget->PlayerState->GetSuitFirstPersonMesh();
 	USkeletalMesh* ThirdPersonMesh = SuitSource ? SuitSource->GetEditorShooterThirdPersonMesh() : SelectedTarget->PlayerState->GetSuitThirdPersonMesh();
@@ -536,16 +583,6 @@ bool SOutlierShooterSuitTestToolWidget::GrantSuitEquipment()
 	}
 
 	FOriginalState& Original = OriginalStates.FindChecked(SelectedTarget->PlayerState);
-	if (!PartnerWeapon)
-	{
-		PendingPartnerWeapon = AWeaponBase::SpawnLoadoutWeapon(Shooter->GetWorld(), PartnerWeaponClass, Partner);
-		if (!PendingPartnerWeapon)
-		{
-			Shooter->RefreshPresentationFromPlayerState();
-			Status = LOCTEXT("PartnerWeaponGrantFailed", "Partner 무기 생성에 실패했습니다. 슈트 획득 상태는 변경하지 않았습니다.");
-			return false;
-		}
-	}
 	if (!Rifle)
 	{
 		Original.BeforeRifleGrant = SelectedTarget->PlayerState->GetLoadoutSnapshot();
@@ -564,45 +601,58 @@ bool SOutlierShooterSuitTestToolWidget::GrantSuitEquipment()
 	{
 		Inventory->SelectWeaponSlot(EWeaponSlot::Primary);
 	}
-	if (PendingPartnerWeapon)
+	if (PendingPartnerPistol || PendingPartnerLaser)
 	{
-		Original.BeforePartnerWeaponClass = SelectedTarget->PlayerState->GetLoadoutSnapshot().PartnerWeaponClass;
-		Partner->EquipWeapon(PendingPartnerWeapon);
-		PendingPartnerWeapon->ShowEquippedPresentation();
-		Original.GrantedPartnerWeapon = PendingPartnerWeapon;
-		Original.GrantedPartnerWeaponClass = PendingPartnerWeapon->GetClass();
-		// 실제 슈트 획득과 동일하게 리로드용 Partner 무기 클래스를 Shooter PS에 남긴다.
+		if (!Partner->EquipSuitWeapons(PartnerPistol, PartnerLaser))
+		{
+			RemoveGrantedRifle(Original);
+			Shooter->RefreshPresentationFromPlayerState();
+			Status = LOCTEXT("PartnerSuitEquipFailed", "Partner 권총·레이저 장착에 실패했습니다.");
+			return false;
+		}
+
+		// 새로 지급한 슬롯만 기록해 복원 시 기존 장비를 보존한다.
 		FOutlierLoadoutSnapshot Snapshot = SelectedTarget->PlayerState->GetLoadoutSnapshot();
-		Snapshot.PartnerWeaponClass = PendingPartnerWeapon->GetClass();
+		if (PendingPartnerPistol)
+		{
+			Original.PartnerPistolGrant = {PendingPartnerPistol, PendingPartnerPistol->GetClass(), Snapshot.PartnerPistolClass};
+			Snapshot.PartnerPistolClass = Original.PartnerPistolGrant.GrantedClass;
+			PendingPartnerPistol = nullptr;
+		}
+		if (PendingPartnerLaser)
+		{
+			Original.PartnerLaserGrant = {PendingPartnerLaser, PendingPartnerLaser->GetClass(), Snapshot.PartnerLaserClass};
+			Snapshot.PartnerLaserClass = Original.PartnerLaserGrant.GrantedClass;
+			PendingPartnerLaser = nullptr;
+		}
 		SelectedTarget->PlayerState->SetLoadoutSnapshot(Snapshot);
-		PendingPartnerWeapon = nullptr;
 	}
 	// PS의 획득 상태가 외형을 다시 투영할 때도 실제 적용한 메시를 사용하도록 맞춘다.
 	SelectedTarget->PlayerState->SetSuitMeshes(Shooter->GetFirstPersonMesh()->GetSkeletalMeshAsset(), Shooter->GetMesh()->GetSkeletalMeshAsset());
 	return true;
 }
 
-void SOutlierShooterSuitTestToolWidget::RemoveGrantedPartnerWeapon(FOriginalState& Original)
+void SOutlierShooterSuitTestToolWidget::RemoveGrantedPartnerWeapons(FOriginalState& Original)
 {
-	if (AWeaponBase* Weapon = Original.GrantedPartnerWeapon.Get())
+	FOutlierLoadoutSnapshot Snapshot = SelectedTarget->PlayerState->GetLoadoutSnapshot();
+	const auto RemoveGrant = [](FOriginalState::FPartnerWeaponGrant& Grant, TSubclassOf<AWeaponBase>& SavedClass)
 	{
-		if (APartnerCharacter* Partner = Cast<APartnerCharacter>(Weapon->GetOwner()))
+		if (AWeaponBase* Weapon = Grant.Weapon.Get())
 		{
-			if (Partner->GetCurrentWeapon() == Weapon) Partner->EquipWeapon(nullptr);
+			if (APartnerCharacter* Partner = Cast<APartnerCharacter>(Weapon->GetOwner()))
+			{
+				Partner->RemoveEditorSuitWeapon(Weapon);
+			}
 		}
-		Weapon->Destroy();
-	}
-	if (Original.GrantedPartnerWeaponClass)
-	{
-		FOutlierLoadoutSnapshot Snapshot = SelectedTarget->PlayerState->GetLoadoutSnapshot();
-		if (Snapshot.PartnerWeaponClass == Original.GrantedPartnerWeaponClass)
+		if (Grant.GrantedClass && SavedClass == Grant.GrantedClass)
 		{
-			Snapshot.PartnerWeaponClass = Original.BeforePartnerWeaponClass;
-			SelectedTarget->PlayerState->SetLoadoutSnapshot(Snapshot);
+			SavedClass = Grant.PreviousClass;
 		}
-	}
-	Original.GrantedPartnerWeapon.Reset();
-	Original.GrantedPartnerWeaponClass = nullptr;
+		Grant = {};
+	};
+	RemoveGrant(Original.PartnerLaserGrant, Snapshot.PartnerLaserClass);
+	RemoveGrant(Original.PartnerPistolGrant, Snapshot.PartnerPistolClass);
+	SelectedTarget->PlayerState->SetLoadoutSnapshot(Snapshot);
 }
 
 void SOutlierShooterSuitTestToolWidget::RemoveGrantedRifle(FOriginalState& Original)
@@ -833,7 +883,7 @@ FReply SOutlierShooterSuitTestToolWidget::RestoreOriginalState()
 		{
 			StopAbilities();
 			RemoveGrantedRifle(*Original);
-			RemoveGrantedPartnerWeapon(*Original);
+			RemoveGrantedPartnerWeapons(*Original);
 			ApplyNodes(OutlierShooterSuitTest::RestoreNodes(SelectedTarget->PlayerState->GetActivatedUpgradeNodeIds(EOutlierUpgradeRole::Shooter), Original->Nodes, Original->ControlledNodes));
 			SelectedTarget->PlayerState->SetSuitMeshes(Original->FirstPersonSuitMesh.Get(), Original->ThirdPersonSuitMesh.Get());
 			SelectedTarget->PlayerState->SetAcquiredSuit(Original->bSuit);

@@ -95,7 +95,7 @@ struct FMeleeDedicatedWorld
 		}
 		ExpectedHammerDamage = CoreRow->Damage;
 		if (!Test.TestTrue(TEXT("Authored hammer has positive damage"), ExpectedHammerDamage > 0.0f)
-			|| !Test.TestEqual(TEXT("Production hammer resolves a melee core row"), CoreRow->WeaponType, EWeaponType::Melee)
+			|| !Test.TestEqual(TEXT("Production hammer loads its melee type assignment"), Hammer->GetWeaponType(), EWeaponType::Melee)
 			|| !Test.TestEqual(TEXT("Production hammer loads authored damage"), Hammer->GetDamageAtDistance(0.0f), ExpectedHammerDamage))
 		{
 			return false;

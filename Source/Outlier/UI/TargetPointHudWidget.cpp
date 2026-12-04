@@ -26,20 +26,22 @@ constexpr double RearCenterAngle = 2.0;
 constexpr double RearTransitionStartAngle = 60.0;
 
 FBox2D GetAnchorBounds(const FTargetPointHudSettings& Settings, FVector2D ViewportSize, FVector2D ContentSize,
-	float Distance, FVector2D Pivot, FVector2D& OutPivotOffset, float& OutScale)
+	float Distance, FVector2D Pivot, FVector2D& OutPivotOffset, float& OutScale, double ContentInset = 0.0)
 {
 	ViewportSize = ViewportSize.ComponentMax(FVector2D(1.0));
 	ContentSize = ContentSize.ComponentMax(FVector2D(1.0));
 	const FVector2D Padding(FMath::Clamp(double(Settings.ScreenPadding), 0.0, (ViewportSize.X - 1.0) * 0.5),
 		FMath::Clamp(double(Settings.ScreenPadding), 0.0, (ViewportSize.Y - 1.0) * 0.5));
 	const FVector2D Available = ViewportSize - Padding * 2.0;
+	const FVector2D Footprint = ContentSize + FVector2D(ContentInset * 2.0);
 	// 작은 화면에서는 거리 배율보다 위젯 전체가 여백 안에 들어가는 것을 우선한다.
 	OutScale = FMath::Min(Settings.GetDistanceScale(Distance),
-		float(FMath::Min(Available.X / ContentSize.X, Available.Y / ContentSize.Y)));
+		float(FMath::Min(Available.X / Footprint.X, Available.Y / Footprint.Y)));
 	const FVector2D Size = ContentSize * OutScale;
 	OutPivotOffset = Size * Pivot.ClampAxes(0.0, 1.0);
-	const FVector2D Min = Padding + OutPivotOffset;
-	return FBox2D(Min, (ViewportSize - Padding - (Size - OutPivotOffset)).ComponentMax(Min));
+	const FVector2D EdgePadding = Padding + FVector2D(ContentInset * OutScale);
+	const FVector2D Min = EdgePadding + OutPivotOffset;
+	return FBox2D(Min, (ViewportSize - EdgePadding - (Size - OutPivotOffset)).ComponentMax(Min));
 }
 
 FVector2D ClampAnchor(FVector2D Point, const FBox2D& Bounds)
@@ -100,8 +102,13 @@ void FTargetPointHudSettings::CalculateLayout(FVector2D ScreenPoint, FVector2D V
 
 bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D ScreenPoint,
 	FVector2D RearDirection, double RearAngle, double RearDepth, FVector2D ViewportSize, FVector2D ContentSize, float Distance,
-	FVector2D Pivot, FVector2D& OutPosition, float& OutScale, bool* bOutShowRearIndicator) const
+	FVector2D Pivot, FVector2D& OutPosition, float& OutScale, bool* bOutShowRearIndicator,
+	FVector2D* OutEdgeDirection, double EdgeContentInset) const
 {
+	if (OutEdgeDirection)
+	{
+		*OutEdgeDirection = FVector2D::ZeroVector;
+	}
 	if (bOutShowRearIndicator)
 	{
 		*bOutShowRearIndicator = !bProjected && bKeepBehindCamera && RearAngle <= RearIndicatorAngle;
@@ -112,11 +119,17 @@ bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D Scre
 	}
 
 	FVector2D PivotOffset;
-	const FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
+	FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
 	if (bProjected && ScreenPoint == ClampAnchor(ScreenPoint, Bounds))
 	{
 		OutPosition = ScreenPoint - PivotOffset;
 		return true;
+	}
+
+	// 일반 배치 여부를 먼저 결정하고, 가장자리에 있을 때만 화살표가 회전할 공간을 확보한다.
+	if (EdgeContentInset > 0.0)
+	{
+		Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale, EdgeContentInset);
 	}
 
 	// 피벗과 크기가 달라도 HUD의 화면 중심에서 같은 방향을 유지한다.
@@ -135,13 +148,23 @@ bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D Scre
 		const double Progress = (1.0 - FMath::SmoothStep(RearCenterAngle, RearTransitionStartAngle, RearAngle)) * DepthBlend;
 		Anchor = MoveAlongEdgeToBottom(Anchor, Origin, Bounds, Progress);
 	}
+	if (OutEdgeDirection)
+	{
+		// 정후방 보정이 끝난 위치를 기준으로 화살표가 실제 화면 바깥쪽을 향하게 한다.
+		*OutEdgeDirection = (Anchor - ScreenCenter).GetSafeNormal();
+	}
 	OutPosition = Anchor - PivotOffset;
 	return true;
 }
 
 bool FTargetPointHudSettings::Project(APlayerController* Controller, const FVector& WorldPoint,
-	FVector2D ContentSize, FVector2D& OutPosition, float& OutScale, FVector2D Pivot, bool* bOutShowRearIndicator) const
+	FVector2D ContentSize, FVector2D& OutPosition, float& OutScale, FVector2D Pivot, bool* bOutShowRearIndicator,
+	FVector2D* OutEdgeDirection, double EdgeContentInset) const
 {
+	if (OutEdgeDirection)
+	{
+		*OutEdgeDirection = FVector2D::ZeroVector;
+	}
 	if (bOutShowRearIndicator)
 	{
 		*bOutShowRearIndicator = false;
@@ -208,7 +231,7 @@ bool FTargetPointHudSettings::Project(APlayerController* Controller, const FVect
 	}
 
 	return ResolveWorldLayout(bProjected, ScreenPoint, RearDirection, RearAngle, RearDepth, ViewportSize, ContentSize,
-		WorldDirection.Size(), Pivot, OutPosition, OutScale, bOutShowRearIndicator);
+		WorldDirection.Size(), Pivot, OutPosition, OutScale, bOutShowRearIndicator, OutEdgeDirection, EdgeContentInset);
 }
 
 UTargetPointHudWidget* UTargetPointHudWidget::CreateForPlayer(APlayerController* Controller, UObject* RequestOwner)
@@ -271,8 +294,13 @@ void UTargetPointHudWidget::UpdateContent(UTargetPointWidget* Content, bool bSho
 }
 
 void UTargetPointHudWidget::UpdateContent(UUserWidget* Content, bool bShown, const FVector& WorldPoint,
-	FVector2D Size, const FTargetPointHudSettings& Settings, FVector2D Pivot, bool* bOutShowRearIndicator)
+	FVector2D Size, const FTargetPointHudSettings& Settings, FVector2D Pivot, bool* bOutShowRearIndicator,
+	FVector2D* OutEdgeDirection, double EdgeContentInset)
 {
+	if (OutEdgeDirection)
+	{
+		*OutEdgeDirection = FVector2D::ZeroVector;
+	}
 	if (bOutShowRearIndicator)
 	{
 		*bOutShowRearIndicator = false;
@@ -302,7 +330,8 @@ void UTargetPointHudWidget::UpdateContent(UUserWidget* Content, bool bShown, con
 	Content->SetVisibility(ESlateVisibility::HitTestInvisible);
 	FVector2D Position;
 	float Scale;
-	if (!Settings.Project(GetOwningPlayer(), WorldPoint, Size, Position, Scale, Pivot, bOutShowRearIndicator))
+	if (!Settings.Project(GetOwningPlayer(), WorldPoint, Size, Position, Scale, Pivot, bOutShowRearIndicator,
+		OutEdgeDirection, EdgeContentInset))
 	{
 		Content->SetVisibility(ESlateVisibility::Collapsed);
 		return;

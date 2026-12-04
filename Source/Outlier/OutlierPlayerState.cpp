@@ -557,6 +557,17 @@ void AOutlierPlayerState::SetPendingLobbySlotIndex(int32 NewPendingLobbySlotInde
 	HandlePendingLobbyStateChanged();
 }
 
+void AOutlierPlayerState::SetPendingLobbyArenaStatus(EOutlierLobbyArenaStatus NewStatus)
+{
+	if (!HasAuthority() || PendingLobbyArenaStatus == NewStatus)
+	{
+		return;
+	}
+
+	PendingLobbyArenaStatus = NewStatus;
+	HandlePendingLobbyStateChanged();
+}
+
 void AOutlierPlayerState::ClearPendingLobbyState()
 {
 	if (!HasAuthority())
@@ -568,12 +579,14 @@ void AOutlierPlayerState::ClearPendingLobbyState()
 		PendingLobbyMatchId != INDEX_NONE ||
 		PendingLobbyRole != EOutlierPlayerRole::None ||
 		PendingLobbyPreviewRole != EOutlierPlayerRole::None ||
-		PendingLobbySlotIndex != INDEX_NONE;
+		PendingLobbySlotIndex != INDEX_NONE ||
+		PendingLobbyArenaStatus != EOutlierLobbyArenaStatus::None;
 
 	PendingLobbyMatchId = INDEX_NONE;
 	PendingLobbyRole = EOutlierPlayerRole::None;
 	PendingLobbyPreviewRole = EOutlierPlayerRole::None;
 	PendingLobbySlotIndex = INDEX_NONE;
+	PendingLobbyArenaStatus = EOutlierLobbyArenaStatus::None;
 
 	if (bChanged)
 	{
@@ -630,6 +643,11 @@ void AOutlierPlayerState::OnRep_PendingLobbyPreviewRole()
 }
 
 void AOutlierPlayerState::OnRep_PendingLobbySlotIndex()
+{
+	HandlePendingLobbyStateChanged();
+}
+
+void AOutlierPlayerState::OnRep_PendingLobbyArenaStatus()
 {
 	HandlePendingLobbyStateChanged();
 }
@@ -1094,6 +1112,7 @@ void AOutlierPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	DOREPLIFETIME(AOutlierPlayerState, PendingLobbyRole);
 	DOREPLIFETIME(AOutlierPlayerState, PendingLobbyPreviewRole);
 	DOREPLIFETIME(AOutlierPlayerState, PendingLobbySlotIndex);
+	DOREPLIFETIME(AOutlierPlayerState, PendingLobbyArenaStatus);
 	DOREPLIFETIME(AOutlierPlayerState, CheckpointData);
 	DOREPLIFETIME(AOutlierPlayerState, ShooterCharacter);
 	DOREPLIFETIME(AOutlierPlayerState, PartnerCharacter);

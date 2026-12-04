@@ -18,6 +18,7 @@ class OUTLIER_API USprintInputModeWidget : public UUserWidget
 public:
 	void SetSettingsContext(ULocalPlayerSettingsSubsystem* Settings, EOutlierPlayerRole Role, bool bActive);
 	bool CycleMode();
+	void SetPartnerFlightModeRow();
 	UWidget* GetKeyboardFocusTarget() const;
 
 protected:
@@ -48,5 +49,6 @@ private:
 	TObjectPtr<ULocalPlayerSettingsSubsystem> BoundSettingsSubsystem;
 	EOutlierPlayerRole DisplayedRole{};
 	bool bInteractionActive = false;
+	bool bPartnerFlightModeRow = false;
 	uint32 PressRevision = MAX_uint32;
 };

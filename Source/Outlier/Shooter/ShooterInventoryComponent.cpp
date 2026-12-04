@@ -99,6 +99,52 @@ void UShooterInventoryComponent::TrySwitchWeapon3()
 	SelectWeaponSlot(EWeaponSlot::Melee);
 }
 
+void UShooterInventoryComponent::TryCycleWeapon(bool bNext)
+{
+	const AShooterCharacter* Shooter = GetShooterCharacter();
+	if (!Shooter)
+	{
+		return;
+	}
+
+	const EWeaponSlot TargetSlot = FindCycledWeaponSlot(Shooter->GetCurrentWeapon(), bNext);
+	if (TargetSlot != EWeaponSlot::Unarmed)
+	{
+		SelectWeaponSlot(TargetSlot);
+	}
+}
+
+EWeaponSlot UShooterInventoryComponent::FindCycledWeaponSlot(const AWeaponBase* EquippedWeapon, bool bNext) const
+{
+	constexpr EWeaponSlot Slots[] = { EWeaponSlot::Primary, EWeaponSlot::Secondary, EWeaponSlot::Melee };
+	constexpr int32 SlotCount = UE_ARRAY_COUNT(Slots);
+	const int32 Step = bNext ? 1 : -1;
+	int32 StartIndex = bNext ? SlotCount - 1 : 0;
+	// 슬롯과 장착 무기는 따로 복제된다. 현재 보이는 무기로 시작점을 정한다.
+	if (IsValid(EquippedWeapon))
+	{
+		for (int32 Index = 0; Index < SlotCount; ++Index)
+		{
+			if (GetWeaponInSlot(Slots[Index]) == EquippedWeapon)
+			{
+				StartIndex = Index;
+				break;
+			}
+		}
+	}
+
+	for (int32 Offset = 1; Offset <= SlotCount; ++Offset)
+	{
+		const int32 Index = (StartIndex + Step * Offset + SlotCount) % SlotCount;
+		const AWeaponBase* Candidate = GetWeaponInSlot(Slots[Index]);
+		if (IsValid(Candidate) && Candidate != EquippedWeapon)
+		{
+			return Slots[Index];
+		}
+	}
+	return EWeaponSlot::Unarmed;
+}
+
 void UShooterInventoryComponent::SelectWeaponByIndex(int32 SlotIndex, uint32 FireRequest)
 {
 	SelectWeaponSlot(static_cast<EWeaponSlot>(SlotIndex), FireRequest);

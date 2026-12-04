@@ -300,6 +300,7 @@ public:
 	bool bBootstrapStarted = false;
 	bool bContextConfigured = false;
 	bool bHandoffConfigured = false;
+	const bool bValidateListenParty = FParse::Param(FCommandLine::Get(), TEXT("OutlierValidateListenParty"));
 	TWeakObjectPtr<UOutlierAudioSubsystem> ObservedAudio;
 	int32 VoiceStarted = 0;
 	int32 VoiceFinished = 0;
@@ -478,7 +479,7 @@ public:
 			bContextConfigured = true;
 		}
 		// Listen에서 로비 UI 선택만 대체한다. 이후 PC 교체, 로딩 RPC, ACK와 Possess는 생산 경로다.
-		if (Mode && World->GetNetMode() == NM_ListenServer && !bBootstrapStarted
+		if (!bValidateListenParty && Mode && World->GetNetMode() == NM_ListenServer && !bBootstrapStarted
 			&& Mode->ActiveMatchPairId == INDEX_NONE && Arena->IsArenaContentReady())
 		{
 			TArray<APlayerController*> Players;
@@ -603,6 +604,39 @@ private:
 	bool Execute(UWorld* World, AOutlierGameMode* Mode, UOutlierArenaSubsystem* Arena,
 		const FString& Action, const TSharedPtr<FJsonObject>& Command)
 	{
+		if (bValidateListenParty && World->GetFirstPlayerController()
+			&& World->GetFirstPlayerController()->IsLocalController())
+		{
+			if (auto* Frontend = Cast<AFrontendPlayerController>(World->GetFirstPlayerController()))
+			{
+				if (Action == TEXT("CreateParty"))
+				{
+					Frontend->RequestCreateParty();
+					return true;
+				}
+				if (Action == TEXT("JoinParty"))
+				{
+					Frontend->RequestJoinParty(Command->GetStringField(TEXT("Code")));
+					return true;
+				}
+				if (Action == TEXT("LeaveParty"))
+				{
+					Frontend->RequestLeaveParty();
+					return true;
+				}
+				if (Action == TEXT("SelectRole"))
+				{
+					Frontend->ServerRequestSelectLobbyRole(
+						static_cast<EOutlierPlayerRole>(Command->GetIntegerField(TEXT("Role"))));
+					return true;
+				}
+				if (Action == TEXT("StartPartyMatch"))
+				{
+					Frontend->RequestStartPendingMatch();
+					return true;
+				}
+			}
+		}
 		if (bStage03 && (Action == TEXT("Stage03OpenDeveloperMenu") || Action == TEXT("Stage03ConfirmDeveloperPreset")))
 		{
 			return ExecuteStage03DeveloperMenu(World, Action);
@@ -959,6 +993,15 @@ private:
 			Player->SetStringField(TEXT("Controller"), PC->GetClass()->GetName());
 			Player->SetStringField(TEXT("Pawn"), GetNameSafe(PC->GetPawn()));
 			Player->SetBoolField(TEXT("Local"), PC->IsLocalController());
+			if (bValidateListenParty && PC->IsLocalController())
+			{
+				if (const auto* Frontend = Cast<AFrontendPlayerController>(PC))
+				{
+					Player->SetStringField(TEXT("PartyCode"), Frontend->GetCurrentPartyCode());
+				}
+				Player->SetBoolField(TEXT("ArenaContentReady"), Arena && Arena->IsArenaContentReady());
+			}
+
 			if (bStage03)
 			{
 				Player->SetBoolField(TEXT("MoveInputIgnored"), PC->IsMoveInputIgnored());
@@ -974,6 +1017,11 @@ private:
 			{
 				Player->SetNumberField(TEXT("PairId"), PS->GetPairId());
 				Player->SetNumberField(TEXT("Role"), int32(PS->GetPlayerRole()));
+				if (bValidateListenParty)
+				{
+					Player->SetNumberField(TEXT("PendingMatchId"), PS->GetPendingLobbyMatchId());
+					Player->SetNumberField(TEXT("PendingRole"), int32(PS->GetPendingLobbyRole()));
+				}
 				Player->SetNumberField(TEXT("NodeCount"), PS->GetNodeCount());
 				Player->SetBoolField(TEXT("Suit"), PS->GetAcquiredSuit());
 				Player->SetBoolField(TEXT("GameplayPawn"),

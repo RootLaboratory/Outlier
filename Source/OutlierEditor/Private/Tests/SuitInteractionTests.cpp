@@ -333,7 +333,8 @@ bool FOutlierSuitInteractionEquipTest::RunTest(const FString& Parameters)
 
 	UStaticMeshComponent* SuitDisplayMesh = ReadObjectProperty<UStaticMeshComponent>(Suit, TEXT("SuitDisplayMesh"));
 	AWeaponBase* StoredShooterRifle = ReadObjectProperty<AWeaponBase>(Suit, TEXT("StoredShooterRifle"));
-	ARangedWeaponBase* StoredPartnerWeapon = ReadObjectProperty<ARangedWeaponBase>(Suit, TEXT("StoredPartnerWeapon"));
+	ARangedWeaponBase* StoredPartnerWeapon = ReadObjectProperty<ARangedWeaponBase>(Suit, TEXT("StoredPartnerPistol"));
+	ALaserWeapon* StoredPartnerLaser = ReadObjectProperty<ALaserWeapon>(Suit, TEXT("StoredPartnerLaser"));
 	TestNotNull(TEXT("Suit owns a world display Static Mesh"), SuitDisplayMesh);
 	if (SuitDisplayMesh)
 	{
@@ -343,7 +344,8 @@ bool FOutlierSuitInteractionEquipTest::RunTest(const FString& Parameters)
 			ECR_Block);
 	}
 	TestNotNull(TEXT("Suit pre-spawns the Shooter Rifle"), StoredShooterRifle);
-	TestNotNull(TEXT("Suit pre-spawns the Partner weapon"), StoredPartnerWeapon);
+	TestNotNull(TEXT("Suit pre-spawns the Partner pistol"), StoredPartnerWeapon);
+	TestNotNull(TEXT("Suit pre-spawns the Partner laser"), StoredPartnerLaser);
 	if (StoredShooterRifle && StoredPartnerWeapon)
 	{
 		TestTrue(TEXT("Stored Shooter Rifle is hidden"), StoredShooterRifle->IsHidden());
@@ -365,6 +367,7 @@ bool FOutlierSuitInteractionEquipTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Invalid Suit presentation rejects acquisition"), Suit->Interact(Shooter));
 	TestNull(TEXT("Rejected acquisition grants no Shooter weapon"), Shooter->GetCurrentWeapon());
 	TestNull(TEXT("Rejected acquisition grants no Partner weapon"), Partner->GetCurrentWeapon());
+	TestNull(TEXT("Rejected acquisition grants no Partner laser"), Partner->GetLaserWeapon());
 	TestFalse(TEXT("Rejected acquisition does not unlock Suit"), ShooterPS->GetAcquiredSuit());
 	TestTrue(TEXT("Rejected acquisition preserves the PreSuit Mesh/ABP and selection"),
 		Shooter->GetPresentation() == EShooterPresentation::PreSuit
@@ -441,6 +444,7 @@ bool FOutlierSuitInteractionEquipTest::RunTest(const FString& Parameters)
 		TEXT("Partner equips the pre-spawned ranged weapon"),
 		Partner->GetCurrentWeapon() == StoredPartnerWeapon);
 	TestTrue(TEXT("Partner equipped weapon can attack"), StoredPartnerWeapon && StoredPartnerWeapon->CanAttack());
+	TestEqual(TEXT("Partner equips the pre-spawned laser"), Partner->GetLaserWeapon(), StoredPartnerLaser);
 	TestTrue(TEXT("Consumed Suit is hidden immediately"), Suit->IsHidden());
 	TestFalse(TEXT("Consumed Suit collision is disabled immediately"), Suit->GetActorEnableCollision());
 	TestFalse(TEXT("Consumed Suit rejects another interaction"), Suit->Interact(Shooter));
@@ -1670,7 +1674,7 @@ bool FOutlierSuitTransitionTest::RunTest(const FString& Parameters)
 	Timing.FadeInDuration = 0.0f;
 	Shooter->SuitTransitionResponseTimeout = 0.5f;
 	AWeaponBase* StoredRifle = ReadObjectProperty<AWeaponBase>(Suit, TEXT("StoredShooterRifle"));
-	AWeaponBase* StoredPartnerWeapon = ReadObjectProperty<AWeaponBase>(Suit, TEXT("StoredPartnerWeapon"));
+	AWeaponBase* StoredPartnerWeapon = ReadObjectProperty<AWeaponBase>(Suit, TEXT("StoredPartnerPistol"));
 	if (!StoredRifle || !StoredPartnerWeapon) { AddError(TEXT("Stored weapons did not spawn")); return false; }
 
 	Shooter->SetRole(ROLE_SimulatedProxy);

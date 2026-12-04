@@ -55,9 +55,14 @@ private:
 		TWeakObjectPtr<AWeaponBase> GrantedRifle;
 		TWeakObjectPtr<AOutlierPlayerState> PartnerPlayerState;
 		bool bPartnerSuit = false;
-		TWeakObjectPtr<AWeaponBase> GrantedPartnerWeapon;
-		TSubclassOf<AWeaponBase> GrantedPartnerWeaponClass;
-		TSubclassOf<AWeaponBase> BeforePartnerWeaponClass;
+		struct FPartnerWeaponGrant
+		{
+			TWeakObjectPtr<AWeaponBase> Weapon;
+			TSubclassOf<AWeaponBase> GrantedClass;
+			TSubclassOf<AWeaponBase> PreviousClass;
+		};
+		FPartnerWeaponGrant PartnerPistolGrant;
+		FPartnerWeaponGrant PartnerLaserGrant;
 		FOutlierLoadoutSnapshot BeforeRifleGrant;
 		TWeakObjectPtr<USkeletalMesh> FirstPersonSuitMesh;
 		TWeakObjectPtr<USkeletalMesh> ThirdPersonSuitMesh;
@@ -77,7 +82,7 @@ private:
 	void SetSuitState(ECheckBoxState State);
 	bool GrantSuitEquipment();
 	void RemoveGrantedRifle(FOriginalState& Original);
-	void RemoveGrantedPartnerWeapon(FOriginalState& Original);
+	void RemoveGrantedPartnerWeapons(FOriginalState& Original);
 	void CaptureOriginalState();
 	FReply RestoreOriginalState();
 	FReply DamageShooter();

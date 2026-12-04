@@ -22,6 +22,14 @@ enum class EOutlierPlayerRole : uint8
 	Partner
 };
 
+UENUM()
+enum class EOutlierLobbyArenaStatus : uint8
+{
+	None,
+	Preparing,
+	LoadFailed
+};
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPlayerRoleChanged, AOutlierPlayerState*);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPendingLobbyStateChanged, AOutlierPlayerState*);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPlayerCharactersChanged, AOutlierPlayerState*);
@@ -183,6 +191,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Lobby")
 	int32 GetPendingLobbySlotIndex() const { return PendingLobbySlotIndex; }
 
+	void SetPendingLobbyArenaStatus(EOutlierLobbyArenaStatus NewStatus);
+	EOutlierLobbyArenaStatus GetPendingLobbyArenaStatus() const { return PendingLobbyArenaStatus; }
+
 	UFUNCTION(BlueprintCallable, Category = "Lobby")
 	void ClearPendingLobbyState();
 
@@ -239,6 +250,9 @@ protected:
 
 	UPROPERTY(ReplicatedUsing = OnRep_PendingLobbySlotIndex)
 	int32 PendingLobbySlotIndex = INDEX_NONE;
+
+	UPROPERTY(ReplicatedUsing = OnRep_PendingLobbyArenaStatus)
+	EOutlierLobbyArenaStatus PendingLobbyArenaStatus = EOutlierLobbyArenaStatus::None;
 
 	UPROPERTY(ReplicatedUsing = OnRep_CheckpointData)
 	FOutlierCheckpointData CheckpointData;
@@ -325,6 +339,9 @@ protected:
 
 	UFUNCTION()
 	void OnRep_PendingLobbySlotIndex();
+
+	UFUNCTION()
+	void OnRep_PendingLobbyArenaStatus();
 
 	UFUNCTION()
 	void OnRep_NodeCount();

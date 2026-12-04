@@ -1,8 +1,12 @@
 #include "UI/LobbyWidget.h"
 #include "Audio/OutlierAudioFeedback.h"
 
+#include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/TextBlock.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
 #include "Engine/LocalPlayer.h"
@@ -18,6 +22,34 @@ void ULobbyWidget::NativeOnInitialized()
 
 	// 코드가 브러시를 바꾸기 전, 디자이너 원본을 한 번만 저장한다.
 	CacheDefaultRoleImageBrushes();
+	CreateArenaStatusText();
+}
+
+void ULobbyWidget::CreateArenaStatusText()
+{
+	UWidget* LobbyRoot = GetRootWidget();
+	if (!WidgetTree || !LobbyRoot)
+	{
+		return;
+	}
+
+	// 디자이너의 역할 선택 레이아웃을 그대로 두고 상태 문구만 위에 얹는다.
+	UOverlay* RootOverlay = WidgetTree->ConstructWidget<UOverlay>();
+	WidgetTree->RootWidget = RootOverlay;
+	RootOverlay->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	UOverlaySlot* LobbySlot = RootOverlay->AddChildToOverlay(LobbyRoot);
+	LobbySlot->SetHorizontalAlignment(HAlign_Fill);
+	LobbySlot->SetVerticalAlignment(VAlign_Fill);
+
+	ArenaStatusText = WidgetTree->ConstructWidget<UTextBlock>();
+	ArenaStatusText->SetVisibility(ESlateVisibility::Collapsed);
+	ArenaStatusText->SetJustification(ETextJustify::Center);
+	ArenaStatusText->SetShadowOffset(FVector2D(1.0, 1.0));
+	ArenaStatusText->SetShadowColorAndOpacity(FLinearColor::Black);
+	UOverlaySlot* StatusSlot = RootOverlay->AddChildToOverlay(ArenaStatusText);
+	StatusSlot->SetHorizontalAlignment(HAlign_Center);
+	StatusSlot->SetVerticalAlignment(VAlign_Bottom);
+	StatusSlot->SetPadding(FMargin(24.0f, 0.0f, 24.0f, 96.0f));
 }
 
 void ULobbyWidget::NativeConstruct()
@@ -240,7 +272,34 @@ void ULobbyWidget::RefreshRoleSelection()
 {
 	BindLobbyPlayerStateDelegates();
 
+	RefreshArenaStatus();
 	RefreshGuestWidgets();
+}
+
+void ULobbyWidget::RefreshArenaStatus()
+{
+	const AOutlierPlayerState* LocalPS = GetLocalOutlierPlayerState();
+	const EOutlierLobbyArenaStatus Status = LocalPS
+		? LocalPS->GetPendingLobbyArenaStatus() : EOutlierLobbyArenaStatus::None;
+	if (!ArenaStatusText || DisplayedArenaStatus == Status)
+	{
+		return;
+	}
+
+	DisplayedArenaStatus = Status;
+	switch (Status)
+	{
+	case EOutlierLobbyArenaStatus::Preparing:
+		ArenaStatusText->SetText(NSLOCTEXT("OutlierLobby", "ArenaPreparing", "아레나 준비 중"));
+		break;
+	case EOutlierLobbyArenaStatus::LoadFailed:
+		ArenaStatusText->SetText(NSLOCTEXT("OutlierLobby", "ArenaLoadFailed", "아레나를 불러오지 못했습니다."));
+		break;
+	case EOutlierLobbyArenaStatus::None:
+		ArenaStatusText->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	ArenaStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void ULobbyWidget::RefreshGuestWidgets()

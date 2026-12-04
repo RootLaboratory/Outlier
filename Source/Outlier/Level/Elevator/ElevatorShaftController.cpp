@@ -1160,6 +1160,12 @@ void AElevatorShaftController::BeginExit()
 	const FGuid Execution = Motion.ExecutionId;
 	SetState(EElevatorShaftState::TransitionOut);
 	if (Motion.ExecutionId != Execution || Motion.State != EElevatorShaftState::TransitionOut) return;
+	// 목적지의 Gameplay 액터와 Env 충돌이 준비될 때까지 출구 이동을 시작하지 않는다.
+	if (Arena.IsValid() && !Arena->IsArenaDestinationStageReady(ExitRoom))
+	{
+		RetryExit();
+		return;
+	}
 	if (!ArrivalDoor || !Combat.IsValid() || !Combat->AcquireRoomStartHold(ExitRoom->GetRoomTag(), Motion.ExecutionId, this))
 	{
 		RetryExit();
@@ -1625,6 +1631,10 @@ bool AElevatorShaftController::AreArrivalVisualsReady(const FGuid& ExecutionId)
 		|| Motion.State != EElevatorShaftState::PreparingArrival || !Motion.bArrival
 		|| !ArrivalSection || !ArrivalDoor || !EntranceSection || !EntranceDoor
 		|| !ArrivalDoor->IsPresentationOnly() || !Clock.IsValid()) return false;
+	if (Arena.IsValid() && !Arena->IsArenaDestinationStageReady(ExitRoom))
+	{
+		return false;
+	}
 	InitializeVisualPool();
 	if (LoopSections.Num() != LoopSectionCount) return false;
 	UpdateVisuals();

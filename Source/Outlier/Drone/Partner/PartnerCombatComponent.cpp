@@ -5,6 +5,9 @@
 #include "Logging/OutlierLog.h"
 #include "Drone/Partner/PartnerCharacter.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/GameStateBase.h"
+#include "Net/UnrealNetwork.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "TimerManager.h"
 
@@ -12,6 +15,28 @@ UPartnerCombatComponent::UPartnerCombatComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
 	SetIsReplicatedByDefault(true);
+}
+
+void UPartnerCombatComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(UPartnerCombatComponent, ReloadPresentation, COND_OwnerOnly);
+}
+
+bool UPartnerCombatComponent::GetReloadPresentation(const ARangedWeaponBase* Weapon, float& OutProgress) const
+{
+	OutProgress = 0.0f;
+	const UWorld* World = GetWorld();
+	if (!Weapon || ReloadPresentation.Weapon != Weapon || ReloadPresentation.Duration <= 0.0f || !World)
+	{
+		return false;
+	}
+
+	// 서버 시각에 맞춰 소유 클라이언트에서 매 프레임 진행률을 계산한다.
+	const AGameStateBase* GameState = World->GetGameState();
+	const double ServerTime = GameState ? GameState->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
+	OutProgress = FMath::Clamp<float>((ServerTime - ReloadPresentation.StartTime) / ReloadPresentation.Duration, 0.0f, 1.0f);
+	return true;
 }
 
 void UPartnerCombatComponent::TryStartAttack(bool bRequireFreshPress)
@@ -48,58 +73,246 @@ void UPartnerCombatComponent::TryStopAttack()
 	SendAttackInput(false);
 }
 
-void UPartnerCombatComponent::SendAttackInput(bool bHeld)
+void UPartnerCombatComponent::TryCancelAttack()
 {
-	if (!PartnerCharacter) return;
-	if (++NextAttackInputRequest == 0) ++NextAttackInputRequest;
+	SendAttackInput(false, true);
+}
+
+uint32 UPartnerCombatComponent::AdvanceAttackInputRequest()
+{
+	if (++NextAttackInputRequest == 0)
+	{
+		++NextAttackInputRequest;
+	}
+	return NextAttackInputRequest;
+}
+
+void UPartnerCombatComponent::SendAttackInput(bool bHeld, bool bCancelled)
+{
+	if (!PartnerCharacter)
+	{
+		return;
+	}
+
+	const uint32 Request = AdvanceAttackInputRequest();
+	const uint32 Epoch = PartnerCharacter->GetActionInputEpoch();
+	AWeaponBase* ExpectedWeapon = PartnerCharacter->GetCurrentWeapon();
 	if (PartnerCharacter->HasAuthority())
 	{
-		ServerSetAttackHeld_Implementation(bHeld, NextAttackInputRequest, PartnerCharacter->GetActionInputEpoch());
+		ServerSetAttackHeld_Implementation(bHeld, Request, Epoch, bCancelled, ExpectedWeapon);
 	}
 	else
 	{
 		bAttackInputHeld = bHeld;
-		ServerSetAttackHeld(bHeld, NextAttackInputRequest, PartnerCharacter->GetActionInputEpoch());
+		ServerSetAttackHeld(bHeld, Request, Epoch, bCancelled, ExpectedWeapon);
 	}
 }
 
-void UPartnerCombatComponent::ServerSetAttackHeld_Implementation(bool bHeld, uint32 Request, uint32 Epoch)
+bool UPartnerCombatComponent::AcceptAttackInputRequest(uint32 Request, uint32 Epoch)
 {
-	OUTLIER_LOG(Partner, LogPartnerInputDebug, Display,
-		TEXT("Event=Attack.ServerRequest Partner=%s Held=%d Request=%u Epoch=%u CurrentEpoch=%u ProcessedEpoch=%u ProcessedRequest=%u CanTrack=%d"),
-		*GetNameSafe(PartnerCharacter), bHeld, Request, Epoch,
-		PartnerCharacter ? PartnerCharacter->GetActionInputEpoch() : 0,
-		ProcessedAttackInputEpoch, ProcessedAttackInputRequest,
-		PartnerCharacter && PartnerCharacter->CanTrackActionInputIntent());
-	if (!PartnerCharacter || Epoch != PartnerCharacter->GetActionInputEpoch() || Request == 0) return;
-	// 순번은 새 세대에서만 초기화한다. 같은 세대의 실행 중단이 오래된 ON을 되살리면 안 된다.
+	if (!PartnerCharacter || Epoch != PartnerCharacter->GetActionInputEpoch() || Request == 0)
+	{
+		return false;
+	}
+
+	// 두 입력은 같은 순번을 써서 서버가 승인한 차징과 권총 Press의 순서를 보존한다.
 	if (ProcessedAttackInputEpoch != Epoch)
 	{
 		ProcessedAttackInputEpoch = Epoch;
 		ProcessedAttackInputRequest = 0;
 	}
-	if (static_cast<int32>(Request - ProcessedAttackInputRequest) <= 0) return;
-	ProcessedAttackInputRequest = Request;
-	if (bHeld && !PartnerCharacter->CanTrackActionInputIntent()) return;
-
-	const bool bWasHeld = bAttackInputHeld;
-	bAttackInputHeld = bHeld;
-	if (!bHeld)
+	if (static_cast<int32>(Request - ProcessedAttackInputRequest) <= 0)
 	{
-		bAttackStartPending = false;
-		ClearAttackRetry();
-		StopCurrentAttack(bRebootSuspended);
+		return false;
+	}
+
+	ProcessedAttackInputRequest = Request;
+	return true;
+}
+
+void UPartnerCombatComponent::ServerSetAttackHeld_Implementation(bool bHeld, uint32 Request, uint32 Epoch,
+	bool /*bCancelled*/, AWeaponBase* ExpectedWeapon)
+{
+	if (!AcceptAttackInputRequest(Request, Epoch)
+		|| (ExpectedWeapon && ExpectedWeapon != PartnerCharacter->GetCurrentWeapon()))
+	{
 		return;
 	}
-	if (!bWasHeld) bAttackStartPending = true;
-	TryResumeAttack();
+
+	const bool bWasHeld = bAttackInputHeld;
+	if (!bHeld)
+	{
+		DiscardPendingPistolPress();
+		if (bWasHeld)
+		{
+			StopCurrentAttack(bRebootSuspended);
+		}
+		return;
+	}
+
+	if (!PartnerCharacter->CanTrackActionInputIntent() || !IsValid(ExpectedWeapon))
+	{
+		return;
+	}
+	if (IsLaserCharging())
+	{
+		DiscardPendingPistolPress();
+		return;
+	}
+	if (!bWasHeld)
+	{
+		bAttackInputHeld = true;
+		bAttackStartPending = true;
+		TryResumeAttack();
+	}
+}
+
+void UPartnerCombatComponent::TryStartLaserCharge(bool bRequireFreshPress)
+{
+	if (!PartnerCharacter || bLaserInputHeld || (bRequireFreshPress && bLaserNeedsFreshPress)
+		|| !PartnerCharacter->CanTrackActionInputIntent())
+	{
+		return;
+	}
+	SendLaserInput(true, false);
+}
+
+void UPartnerCombatComponent::TryStopLaserCharge(bool bCancelled)
+{
+	if (bLaserInputHeld)
+	{
+		SendLaserInput(false, bCancelled);
+	}
+}
+
+void UPartnerCombatComponent::CancelLaserInput()
+{
+	bLaserNeedsFreshPress = true;
+	if (PartnerCharacter && PartnerCharacter->HasAuthority())
+	{
+		bLaserInputHeld = false;
+		LaserInputWeapon.Reset();
+		ResolveChargeInput(false);
+	}
+	else
+	{
+		TryStopLaserCharge(true);
+	}
+}
+
+void UPartnerCombatComponent::SendLaserInput(bool bHeld, bool bCancelled)
+{
+	if (!PartnerCharacter)
+	{
+		return;
+	}
+
+	// 해제는 현재 슬롯을 다시 읽지 않고 Press에 연결된 무기로 보낸다.
+	ALaserWeapon* ExpectedWeapon = bHeld ? PartnerCharacter->GetLaserWeapon() : LaserInputWeapon.Get();
+	if (bHeld && !IsValid(ExpectedWeapon))
+	{
+#if WITH_EDITOR
+		OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Press ignored Partner=%s Reason=EmptyLaserSlot"),
+			*GetNameSafe(PartnerCharacter));
+#endif
+		return;
+	}
+	LaserInputWeapon = bHeld ? ExpectedWeapon : nullptr;
+	const uint32 Request = AdvanceAttackInputRequest();
+	const uint32 Epoch = PartnerCharacter->GetActionInputEpoch();
+	if (PartnerCharacter->HasAuthority())
+	{
+		ServerSetLaserHeld_Implementation(bHeld, Request, Epoch, bCancelled, ExpectedWeapon);
+	}
+	else
+	{
+		bLaserInputHeld = bHeld;
+		ServerSetLaserHeld(bHeld, Request, Epoch, bCancelled, ExpectedWeapon);
+	}
+}
+
+void UPartnerCombatComponent::ServerSetLaserHeld_Implementation(bool bHeld, uint32 Request, uint32 Epoch,
+	bool bCancelled, ALaserWeapon* ExpectedWeapon)
+{
+	if (!AcceptAttackInputRequest(Request, Epoch) || ExpectedWeapon != PartnerCharacter->GetLaserWeapon())
+	{
+		return;
+	}
+
+	const bool bWasHeld = bLaserInputHeld;
+	bLaserInputHeld = bHeld;
+	if (!bHeld)
+	{
+		ResolveChargeInput(bWasHeld && !bCancelled && !bRebootSuspended && PartnerCharacter->CanAcceptInput());
+		return;
+	}
+	if (bWasHeld || !IsValid(ExpectedWeapon) || bRebootSuspended || !PartnerCharacter->CanAcceptInput()
+		|| !PartnerCharacter->CanTrackActionInputIntent())
+	{
+		return;
+	}
+
+	// 승인된 차징만 권총을 막는다. 쿨다운 등으로 거절된 Press는 어느 무기에도 예약하지 않는다.
+	AttackChargeId = ExpectedWeapon->BeginConfiguredCharge();
+#if WITH_EDITOR
+	OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Server charge Partner=%s Laser=%s Accepted=%d ChargeId=%u"),
+		*GetNameSafe(PartnerCharacter), *GetNameSafe(ExpectedWeapon), AttackChargeId != 0, AttackChargeId);
+#endif
+	if (AttackChargeId != 0)
+	{
+		ChargingWeapon = ExpectedWeapon;
+		DiscardPendingPistolPress();
+	}
+}
+
+bool UPartnerCombatComponent::IsLaserCharging() const
+{
+	const ALaserWeapon* Weapon = ChargingWeapon.Get();
+	return Weapon && Weapon->IsAttackChargeActive(AttackChargeId);
+}
+
+void UPartnerCombatComponent::DiscardPendingPistolPress()
+{
+	bAttackInputHeld = false;
+	bAttackStartPending = false;
+	ClearAttackRetry();
+}
+
+void UPartnerCombatComponent::ResolveChargeInput(bool bRelease)
+{
+	ALaserWeapon* Weapon = ChargingWeapon.Get();
+	const uint32 ChargeId = AttackChargeId;
+	ChargingWeapon.Reset();
+	AttackChargeId = 0;
+	if (!Weapon || ChargeId == 0)
+	{
+		return;
+	}
+
+	// 발사 중 장착이나 입력 콜백이 발생해도 같은 요청을 다시 소비할 수 없다.
+	if (bRelease && Weapon == PartnerCharacter->GetLaserWeapon())
+	{
+		[[maybe_unused]] const bool bFired = Weapon->ReleaseAttackCharge(ChargeId);
+#if WITH_EDITOR
+		OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Server release Partner=%s ChargeId=%u Fired=%d"),
+			*GetNameSafe(PartnerCharacter), ChargeId, bFired);
+#endif
+	}
+	else
+	{
+		Weapon->CancelAttackCharge(ChargeId);
+#if WITH_EDITOR
+		OUTLIER_LOG(Partner, LogTemp, Display, TEXT("[PartnerLaser] Server cancel Partner=%s ChargeId=%u"),
+			*GetNameSafe(PartnerCharacter), ChargeId);
+#endif
+	}
 }
 
 void UPartnerCombatComponent::LogAttackBlock(FName Reason)
 {
 	if (LastAttackBlockReason == Reason) return;
 	LastAttackBlockReason = Reason;
-	UE_LOG(LogTemp, Warning, TEXT("[PartnerWeaponVFX][Combat] Attack deferred Partner=%s Reason=%s Weapon=%s"),
+	OUTLIER_LOG(Partner, LogTemp, Log, TEXT("[PartnerWeaponVFX][Combat] Attack deferred Partner=%s Reason=%s Weapon=%s"),
 		*GetNameSafe(PartnerCharacter), *Reason.ToString(),
 		*GetNameSafe(PartnerCharacter ? PartnerCharacter->GetCurrentWeapon() : nullptr));
 }
@@ -107,7 +320,15 @@ void UPartnerCombatComponent::LogAttackBlock(FName Reason)
 void UPartnerCombatComponent::TryResumeAttack()
 {
 	ClearAttackRetry();
-	if (!PartnerCharacter || !PartnerCharacter->HasAuthority() || !bAttackInputHeld || !bAttackStartPending) return;
+	if (!PartnerCharacter || !PartnerCharacter->HasAuthority() || !bAttackInputHeld || !bAttackStartPending)
+	{
+		return;
+	}
+	if (IsLaserCharging())
+	{
+		DiscardPendingPistolPress();
+		return;
+	}
 	const AController* Controller = PartnerCharacter->GetController();
 	if (!Controller || Controller->GetPawn() != PartnerCharacter)
 	{
@@ -128,6 +349,11 @@ void UPartnerCombatComponent::TryResumeAttack()
 	}
 
 	AWeaponBase* Weapon = PartnerCharacter->GetCurrentWeapon();
+	if (Weapon && Weapon->GetFireMode() == EWeaponFireMode::Charge)
+	{
+		bAttackStartPending = false;
+		return;
+	}
 	if (Weapon && Weapon->IsAttacking())
 	{
 		bAttackStartPending = false;
@@ -194,13 +420,14 @@ void UPartnerCombatComponent::ResetAttackInput()
 	ClearAttackRetry();
 	if (PartnerCharacter && !PartnerCharacter->HasAuthority() && PartnerCharacter->IsLocallyControlled())
 	{
-		SendAttackInput(false);
+		TryCancelAttack();
 	}
 	else
 	{
 		bAttackInputHeld = false;
 		StopCurrentAttack(bRebootSuspended);
 	}
+	CancelLaserInput();
 }
 
 void UPartnerCombatComponent::StartAutoReload()
@@ -226,14 +453,18 @@ void UPartnerCombatComponent::StartAutoReload()
 
 	ReloadingWeapon = Weapon;
 	bAttackStartPending = bAttackInputHeld;
-	if (ReloadDurationSeconds <= 0.0f || !GetWorld())
+	UWorld* World = GetWorld();
+	if (ReloadDurationSeconds <= 0.0f || !World)
 	{
 		FinishReload();
 		return;
 	}
 
-	GetWorld()->GetTimerManager().ClearTimer(ReloadTimerHandle);
-	GetWorld()->GetTimerManager().SetTimer(
+	ReloadPresentation.Weapon = Weapon;
+	ReloadPresentation.StartTime = World->GetTimeSeconds();
+	ReloadPresentation.Duration = ReloadDurationSeconds;
+	World->GetTimerManager().ClearTimer(ReloadTimerHandle);
+	World->GetTimerManager().SetTimer(
 		ReloadTimerHandle,
 		this,
 		&UPartnerCombatComponent::FinishReload,
@@ -256,6 +487,7 @@ void UPartnerCombatComponent::SuspendForReboot()
 {
 	if (!PartnerCharacter || !PartnerCharacter->HasAuthority()) return;
 	bRebootSuspended = true;
+	CancelLaserInput();
 	bAttackStartPending = bAttackInputHeld;
 	ClearAttackRetry();
 	// 일반 StopAttack은 발사 대기까지 지운다. 재부팅은 남은 간격을 보존하는 중단 경로를 사용한다.
@@ -299,10 +531,12 @@ void UPartnerCombatComponent::CancelReload()
 		CurrentRangedWeapon->CancelReload();
 	}
 	ReloadingWeapon.Reset();
+	ReloadPresentation = {};
 }
 
 void UPartnerCombatComponent::FinishReload()
 {
+	ReloadPresentation = {};
 	if (!PartnerCharacter || !PartnerCharacter->HasAuthority())
 	{
 		ReloadingWeapon.Reset();
@@ -336,8 +570,10 @@ void UPartnerCombatComponent::FinishReload()
 void UPartnerCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bAttackInputHeld = false;
+	bLaserInputHeld = false;
 	bAttackStartPending = false;
 	ClearAttackRetry();
+	ResolveChargeInput(false);
 	CancelReload();
 	StopCurrentAttack(false);
 	Super::EndPlay(EndPlayReason);

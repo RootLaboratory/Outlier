@@ -1626,6 +1626,12 @@ void AShooterCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 		return;
 	}
 
+	if (ShooterInputConfig->AttackAction)
+	{
+		EnhancedInputComponent->BindAction(ShooterInputConfig->AttackAction, ETriggerEvent::Canceled,
+			this, &AShooterCharacter::HandleAttackInputCanceled);
+	}
+
 	// Jumping
 	EnhancedInputComponent->BindAction(ShooterInputConfig->JumpAction, ETriggerEvent::Started,   this, &AShooterCharacter::DoJumpStart);
 	EnhancedInputComponent->BindAction(ShooterInputConfig->JumpAction, ETriggerEvent::Completed, this, &AShooterCharacter::DoJumpEnd);
@@ -1634,6 +1640,16 @@ void AShooterCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 	EnhancedInputComponent->BindAction(ShooterInputConfig->SwitchWeapon1Action, ETriggerEvent::Started,  this, &AShooterCharacter::TrySwitchWeapon1);
 	EnhancedInputComponent->BindAction(ShooterInputConfig->SwitchWeapon2Action, ETriggerEvent::Started,  this, &AShooterCharacter::TrySwitchWeapon2);
 	EnhancedInputComponent->BindAction(ShooterInputConfig->SwitchWeapon3Action, ETriggerEvent::Started,  this, &AShooterCharacter::TrySwitchWeapon3);
+	if (ShooterInputConfig->NextWeaponAction)
+	{
+		EnhancedInputComponent->BindAction(ShooterInputConfig->NextWeaponAction, ETriggerEvent::Started,
+			this, &AShooterCharacter::TryCycleWeapon, true);
+	}
+	if (ShooterInputConfig->PreviousWeaponAction)
+	{
+		EnhancedInputComponent->BindAction(ShooterInputConfig->PreviousWeaponAction, ETriggerEvent::Started,
+			this, &AShooterCharacter::TryCycleWeapon, false);
+	}
 
 	// Sprint
 	EnhancedInputComponent->BindAction(ShooterInputConfig->SprintAction,		ETriggerEvent::Started,   this, &AShooterCharacter::HandleSprintPressed);
@@ -1681,6 +1697,7 @@ void AShooterCharacter::BindActionInputReset()
 	ActionInputSubsystem.Reset();
 	SprintInputKeys.Reset();
 	AimInputKeys.Reset();
+	AttackInputKeys.Reset();
 	const auto* PlayerController = Cast<APlayerController>(GetController());
 	ULocalPlayer* LocalPlayer = PlayerController ? PlayerController->GetLocalPlayer() : nullptr;
 	if (!LocalPlayer) return;
@@ -1698,6 +1715,10 @@ void AShooterCharacter::BindActionInputReset()
 			if (Config->AimAction)
 			{
 				AimInputKeys = Subsystem->QueryKeysMappedToAction(Config->AimAction);
+			}
+			if (Config->AttackAction)
+			{
+				AttackInputKeys = Subsystem->QueryKeysMappedToAction(Config->AttackAction);
 			}
 		}
 	}
@@ -1779,6 +1800,14 @@ void AShooterCharacter::NotifyAimKeyEvent(FKey Key, bool bPressed)
 	}
 }
 
+void AShooterCharacter::NotifyAttackKeyEvent(FKey Key, bool bPressed)
+{
+	if (AttackInputKeys.Contains(Key))
+	{
+		bFreshAttackKeyPress = bPressed;
+	}
+}
+
 void AShooterCharacter::HandleControlMappingsRebuilt()
 {
 	const auto* Config = Cast<UShooterInputConfig>(InputConfig);
@@ -1789,7 +1818,8 @@ void AShooterCharacter::HandleControlMappingsRebuilt()
 	AimInputKeys = Config->AimAction ? Subsystem->QueryKeysMappedToAction(Config->AimAction) : TArray<FKey>();
 	bFreshAimKeyPress = false;
 	const bool bMissingAim = Config->AimAction && AimInputKeys.IsEmpty();
-	const bool bMissingAttack = Config->AttackAction && Subsystem->QueryKeysMappedToAction(Config->AttackAction).IsEmpty();
+	AttackInputKeys = Config->AttackAction ? Subsystem->QueryKeysMappedToAction(Config->AttackAction) : TArray<FKey>();
+	const bool bMissingAttack = Config->AttackAction && AttackInputKeys.IsEmpty();
 	if (!bMissingSprint && !bMissingAim && !bMissingAttack) return;
 	// 일반 Release와 컨텍스트 종료를 구분한다. 키 재설정으로 액션이 계속 유효하면 의도는 유지한다.
 	auto* Movement = CastChecked<UShooterCharacterMovementComponent>(GetCharacterMovement());
@@ -1798,7 +1828,7 @@ void AShooterCharacter::HandleControlMappingsRebuilt()
 		// 컨텍스트 종료는 일반 Release와 다르다. 예약 첫 발까지 폐기한 뒤 홀드를 내린다.
 		ResetEquipFireInput();
 		CombatComponent->CancelPendingSprintExitFire();
-		CombatComponent->TryStopAttack();
+		HandleAttackInputCanceled();
 	}
 	Movement->CancelActionInput(bMissingSprint, bMissingAim);
 	if (bMissingSprint)
@@ -2092,6 +2122,14 @@ void AShooterCharacter::TrySwitchWeapon2()
 	if (InventoryComponent)
 	{
 		InventoryComponent->TrySwitchWeapon2();
+	}
+}
+
+void AShooterCharacter::TryCycleWeapon(bool bNext)
+{
+	if (InventoryComponent)
+	{
+		InventoryComponent->TryCycleWeapon(bNext);
 	}
 }
 
@@ -2637,9 +2675,20 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 	}
 	const FVector DetectionOrigin = GetBaseLeanViewLocation();
 	const FRotator AimRotation = GetBaseAimRotation();
+	FWeaponWallLeanProbe LeanProbe;
+	if (Values && !FMath::IsNearlyZero(CurrentLeanAlpha))
+	{
+		const FTransform View = GetWallShotViewTransform();
+		FTransform Muzzle;
+		// 서버 사격과 같은 시점 및 캐시를 사용한다. 회피 오프셋을 빼서 해제 판정의 순환을 끊는다.
+		if (WeaponWallShotPose.Evaluate({}, Values->WeaponValues, WeaponWallAvoidanceState.AimAlpha, View, Muzzle))
+		{
+			LeanProbe = { View.GetLocation(), Muzzle.GetLocation(), Muzzle.GetUnitAxis(EAxis::X), true };
+		}
+	}
 	// 기존 Actor 갱신에서 한 번 예측한 뒤 보정을 소비한다. 사격/AnimBP 조회는 시간을 진행시키지 않는다.
 	WeaponWallAvoidanceState.Update(GetWorld(), this, Weapon, DetectionOrigin,
-		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr);
+		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr, 0.0f, LeanProbe);
 	if (Values)
 	{
 		WeaponWallAvoidanceState.UpdateAim(IsAiming(), DeltaSeconds, Values->WeaponValues);
@@ -2649,7 +2698,7 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 			if (WallPredictionFrames.Max() < MaxPredictionFrames + 1) WallPredictionFrames.Reserve(MaxPredictionFrames + 1);
 			const double Now = GetWallAvoidanceServerTime();
 			if (!WallPredictionFrames.IsEmpty() && Now < WallPredictionFrames.Last().ServerTime) WallPredictionFrames.Reset();
-			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming()});
+			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming(), LeanProbe});
 			int32 Expired = 0;
 			while (Expired < WallPredictionFrames.Num()
 				&& (WallPredictionFrames.Num() - Expired > MaxPredictionFrames || Now - WallPredictionFrames[Expired].ServerTime > 1.0)) ++Expired;
@@ -3986,12 +4035,19 @@ void AShooterCharacter::TryStartAttack()
 {
 	if (IsLocallyControlled())
 	{
+		const bool bNewReloadPress = bFreshAttackKeyPress && !bAttackButtonHeld;
+		bFreshAttackKeyPress = false;
 		if (!bAttackButtonHeld)
 		{
 			bAttackButtonHeld = true;
 			LastEquipFirePress = IssueEquipInputSequence();
 		}
 		if (TryResolveLocalEquipFire())
+		{
+			return;
+		}
+		// 장착 예약이 입력을 소유하지 않을 때만 실제 새 Press를 현재 장전에 전달한다.
+		if (bNewReloadPress && CombatComponent && CombatComponent->RouteReloadFireInput(LastEquipFirePress, EReloadFireInput::Press))
 		{
 			return;
 		}
@@ -4009,8 +4065,31 @@ void AShooterCharacter::HandleAttackInputReleased()
 	{
 		bAttackButtonHeld = false;
 		LastEquipFireRelease = IssueEquipInputSequence();
+		if (CombatComponent)
+		{
+			CombatComponent->RouteReloadFireInput(LastEquipFireRelease, EReloadFireInput::Release);
+		}
 	}
 	TryStopAttack();
+}
+
+void AShooterCharacter::HandleAttackInputCanceled()
+{
+	bFreshAttackKeyPress = false;
+	if (IsLocallyControlled() && CombatComponent)
+	{
+		CombatComponent->RouteReloadFireInput(IssueEquipInputSequence(), EReloadFireInput::Cancel);
+	}
+	HandleAttackInputReleased();
+}
+
+void AShooterCharacter::ServerReloadFireInput_Implementation(AWeaponBase* Weapon, uint32 RequestId,
+	uint32 EquipGeneration, uint32 InputSequence, EReloadFireInput Input)
+{
+	if (CombatComponent)
+	{
+		CombatComponent->HandleReloadFireInput(Weapon, RequestId, EquipGeneration, InputSequence, Input);
+	}
 }
 
 void AShooterCharacter::ServerStartAttack_Implementation(AWeaponBase* ExpectedWeapon, uint32 EquipGeneration)
@@ -4198,6 +4277,11 @@ void AShooterCharacter::HandleDeath()
 
 void AShooterCharacter::ClearInputIntent()
 {
+	bFreshAttackKeyPress = false;
+	if (IsLocallyControlled() && CombatComponent)
+	{
+		CombatComponent->RouteReloadFireInput(IssueEquipInputSequence(), EReloadFireInput::Cancel);
+	}
 	ResetEquipFireInput();
 	// 입력 초기화는 이전 홀드만 끝낸다. 진행 중인 교체에는 새 물리 Press를 다시 받을 수 있다.
 	ReleaseEquipAimInput();
@@ -5541,11 +5625,6 @@ bool AShooterCharacter::BeginWeaponOvercharge()
 	if (CombatComponent)
 	{
 		CombatComponent->ResumeHeldFireAfterWeaponOvercharge();
-	}
-	const float MissingShield = FMath::Max(GetMaxShield() - GetCurShield(), 0.0f);
-	if (MissingShield > 0.0f)
-	{
-		OutlierAbilitySystemComponent->ApplyShieldRecoveryToSelf(MissingShield);
 	}
 	return true;
 }

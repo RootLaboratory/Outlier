@@ -68,6 +68,7 @@ public:
 	USceneComponent* GetAIFacingPitchRoot() const { return AIFacingPitchRoot; }
 	USceneComponent* GetThirdPersonTiltRoot() const { return ThirdPersonTiltRoot; }
 	USkeletalMeshComponent* GetFirstPersonMesh() const { return FirstPersonMesh; }
+	UVECDroneMovementComponent* GetVECMovementComponent() const { return VECMovementComponent; }
 
 	virtual USkeletalMeshComponent* GetWeaponMuzzleComponent(bool bFirstPerson) const override
 	{

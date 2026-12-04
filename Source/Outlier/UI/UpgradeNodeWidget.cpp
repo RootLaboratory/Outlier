@@ -1579,7 +1579,13 @@ void UUpgradeNodeWidget::RefreshNodeFill()
 		return;
 	}
 	const bool bShowActivated = ShouldShowActivatedAppearance();
-	const float Progress = bShowActivated ? 1.0f : FMath::Clamp(HoldProgress, 0.0f, 1.0f);
+	float Progress = bShowActivated ? 1.0f : FMath::Clamp(HoldProgress, 0.0f, 1.0f);
+	if (bHoldingUpgrade && !bShowActivated)
+	{
+		// 구매 진행률은 그대로 두고, 홀드 중 머티리얼에 전달하는 표시 범위만 바꾼다.
+		const float StartProgress = FMath::Clamp(HoldFillStartProgress, 0.0f, 1.0f);
+		Progress = FMath::Lerp(StartProgress, 1.0f, Progress);
+	}
 	const FLinearColor StateColor = CurrentState == EOutlierUpgradeNodeState::Locked ? LockedColor : UnlockedColor;
 	for (UMaterialInstanceDynamic* Material : { BackgroundMaterial.Get(), FrameMaterial.Get(), IconMaterial.Get() })
 	{

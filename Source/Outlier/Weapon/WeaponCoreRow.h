@@ -53,13 +53,10 @@ struct OUTLIER_API FWeaponCoreRow : public FTableRowBase
 	float PostBurstCooldownSeconds = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
-	float DefaultMinBloom = 0.0f;
+	FName BloomProfileId;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
-	float DefaultMaxBloom = 0.0f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
-	float GameplayRecoilMultiplier = 1.0f;
+	FName RecoilProfileId;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	float GameplayMovementSpeedMultiplier = 1.0f;
@@ -67,9 +64,19 @@ struct OUTLIER_API FWeaponCoreRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FName RangeProfileId;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
-	FName BloomProfileId;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.0", Units = "s"))
+	float StunDurationSeconds = 0.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
-	FName ProjectileProfileId;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.0", Units = "s"))
+	float ReuseCooldownSeconds = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.0", Units = "s"))
+	float ChargeDurationSeconds = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0.0", Units = "s"))
+	float MaxChargeHoldSeconds = 0.0f;
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };

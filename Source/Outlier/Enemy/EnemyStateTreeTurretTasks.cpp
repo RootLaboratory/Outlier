@@ -418,6 +418,7 @@ EStateTreeRunStatus FEnemyTurretSniperShotTask::EnterState(
 {
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
 	Data.AttackExecutionId = 0;
+	Data.ChargeId = 0;
 	AActor* Target = ResolveTrackedTarget(Data.Turret, Data.TargetActor);
 	if (!IsValid(Data.Turret) || !Data.Turret->HasAuthority() || !IsValid(Target)
 		|| Data.Turret->IsDead() || Data.Turret->GetCombatState() == EEnemyCombatState::Stun
@@ -458,7 +459,13 @@ EStateTreeRunStatus FEnemyTurretSniperShotTask::EnterState(
 	if (ALaserWeapon* Laser = Cast<ALaserWeapon>(Data.ActiveWeapon))
 	{
 		const FAutoTurretBehaviorRow& Behavior = Data.Turret->GetTurretBehavior();
-		Laser->BeginCharge(Behavior.TelegraphDuration, Behavior.BeamPresentationDuration);
+		Data.ChargeId = Laser->BeginCharge(Behavior.TelegraphDuration, Behavior.BeamPresentationDuration);
+		if (Data.ChargeId == 0)
+		{
+			Data.Turret->FinishTurretAttackExecution(Data.AttackExecutionId);
+			Data.AttackExecutionId = 0;
+			return EStateTreeRunStatus::Failed;
+		}
 	}
 	Data.Turret->SetAttackPhase(EEnemyAttackPhase::Telegraph);
 	return EStateTreeRunStatus::Running;
@@ -498,13 +505,20 @@ EStateTreeRunStatus FEnemyTurretSniperShotTask::Tick(FStateTreeExecutionContext&
 
 	if (Data.Phase == EEnemyTurretSniperTaskPhase::LaserTelegraphAndTracking)
 	{
+		if (Laser && !Laser->IsAttackChargeActive(Data.ChargeId))
+		{
+			return EStateTreeRunStatus::Failed;
+		}
 		if (ResolveTrackedTarget(Turret, Data.TargetActor) == Data.TargetActor)
 		{
 			Data.LockedAimLocation = Turret->GetCombatAimPoint(Data.TargetActor);
 		}
 		Turret->UpdateTurretAimAtLocation(Data.LockedAimLocation, DeltaTime, false);
 		Data.ElapsedTime += DeltaTime;
-		if (Data.ElapsedTime < Turret->GetTurretBehavior().TelegraphDuration)
+		// 레이저는 서버 무기의 완충 시각을 사용한다. 기존 저격 무기는 Task의 전조 시간을 유지한다.
+		const bool bReadyToFire = Laser ? Laser->IsAttackChargeReady(Data.ChargeId)
+			: Data.ElapsedTime >= Turret->GetTurretBehavior().TelegraphDuration;
+		if (!bReadyToFire)
 		{
 			return EStateTreeRunStatus::Running;
 		}
@@ -518,7 +532,7 @@ EStateTreeRunStatus FEnemyTurretSniperShotTask::Tick(FStateTreeExecutionContext&
 			Data.bLoggedAttackBlocked = true;
 			return EStateTreeRunStatus::Running;
 		}
-		if (!(Laser ? Turret->StartAttackLocation(Data.LockedAimLocation)
+		if (!(Laser ? Turret->StartAttackLocation(Data.LockedAimLocation, Data.ChargeId)
 			: Turret->StartAttackTarget(Data.TargetActor)))
 		{
 			if (AAutoTurret::IsTurretDiagnosticsEnabled())

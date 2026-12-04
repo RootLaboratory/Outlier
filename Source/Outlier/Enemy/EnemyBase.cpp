@@ -7937,6 +7937,11 @@ void AEnemyBase::LogTargetAttackReadiness(const TCHAR* Stage) const
 
 void AEnemyBase::NotifyTargetAttackShotConsumed()
 {
+	if (HasAuthority() && bTargetAttackActive && StationaryFireTarget.IsValid()
+		&& StationaryFireTarget == ActiveAttackTarget)
+	{
+		bStationaryFireShotConsumed = true;
+	}
 	// 공격 Task의 진입 횟수가 아니라 실제 총구별 탄 소비를 기록한다.
 	// 숨은 대상의 실시간 위치 대신 기존 전투 관측 위치를 사용한다.
 	static const IConsoleVariable* Diagnostics = IConsoleManager::Get().FindConsoleVariable(TEXT("outlier.Enemy.PerceptionDiagnostics"));
@@ -7974,6 +7979,49 @@ void AEnemyBase::NotifyTargetAttackShotConsumed()
 	}
 	bTargetAttackFirstShotConsumed = true;
 	LogTargetAttackReadiness(TEXT("FirstAmmoConsumed"));
+}
+
+void AEnemyBase::BeginStationaryFireReposition(AActor* Target)
+{
+	EndStationaryFireReposition();
+	if (HasAuthority() && RuntimeStat.Type == EEnemyType::Gun && Target == GetTrackedTarget())
+	{
+		StationaryFireTarget = Target;
+	}
+}
+
+void AEnemyBase::EndStationaryFireReposition(bool bKeepRequest)
+{
+	bStationaryFireShotConsumed = false;
+	if (!bKeepRequest)
+	{
+		StationaryFireTarget.Reset();
+		bStationaryFireRepositionRequested = false;
+	}
+}
+
+void AEnemyBase::RequestStationaryFireReposition()
+{
+	// 실패로 Recover에 들어와도 실제 발사가 있었던 정지 구간만 이동을 요청한다.
+	bStationaryFireRepositionRequested = HasAuthority() && bStationaryFireShotConsumed
+		&& StationaryFireTarget.IsValid() && StationaryFireTarget.Get() == GetTrackedTarget();
+	bStationaryFireShotConsumed = false;
+}
+
+bool AEnemyBase::HasStationaryFireRepositionRequest() const
+{
+	return HasAuthority() && bStationaryFireRepositionRequested && !IsDead() && !IsEnemyPossessed()
+		&& !IsPossessionInProgress() && GetCombatState() == EEnemyCombatState::Combat
+		&& StationaryFireTarget.IsValid() && StationaryFireTarget.Get() == GetTrackedTarget()
+		&& IsPlayerCurrentlyVisible() && GetAttackPhase() == EEnemyAttackPhase::Recover
+		&& GetTargetAttackRecoveryRemaining() > 0.0f;
+}
+
+AActor* AEnemyBase::ConsumeStationaryFireRepositionRequest()
+{
+	AActor* Target = HasStationaryFireRepositionRequest() ? StationaryFireTarget.Get() : nullptr;
+	EndStationaryFireReposition();
+	return Target;
 }
 
 bool AEnemyBase::IsTargetAttackAimReady() const
@@ -8023,6 +8071,7 @@ float AEnemyBase::GetTargetAttackRecoveryRemaining() const
 
 void AEnemyBase::ResetTargetAttackContinuity(bool bResetRecovery)
 {
+	EndStationaryFireReposition();
 	NextCombatYieldPriorityCheckAt = -1.0;
 	bCombatYieldPriorityReady = false;
 	NextCombatAllyBlockCheckAt = -1.0;
@@ -8090,7 +8139,7 @@ void AEnemyBase::ResetTargetAttackContinuity(bool bResetRecovery)
 	}
 }
 
-bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
+bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation, uint32 ChargeId)
 {
 	if (IsLocationInvestigationActive())
 	{
@@ -8112,7 +8161,9 @@ bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
 	}
 
 	const bool bHasWeapon = IsValid(CurrentWeapon);
-	const bool bCanAttack = bHasWeapon && CurrentWeapon->CanAttack();
+	const bool bCanAttack = bHasWeapon && CurrentWeapon->CanAttack()
+		&& (CurrentWeapon->GetFireMode() == EWeaponFireMode::Charge
+			? CurrentWeapon->IsAttackChargeReady(ChargeId) : ChargeId == 0);
 	// 쿨다운 중인 요청은 조준 방향을 바꾸지 않는다. 실제로 발사할 수 있을 때만
 	// ControlRotation을 갱신해야 실패 재시도가 드론 Pitch를 흔들지 않는다.
 	const bool bAimUpdated = bCanAttack && UpdateAttackLocation(TargetLocation);
@@ -8122,11 +8173,26 @@ bool AEnemyBase::StartAttackLocation(const FVector& TargetLocation)
 	}
 
 	// 첫 발 전에 소유권을 확보하고, 이후 연사 사이에도 같은 조준을 유지한다.
-	if (AEnemyAIController* EnemyController = Cast<AEnemyAIController>(GetController()))
+	AEnemyAIController* EnemyController = Cast<AEnemyAIController>(GetController());
+	if (EnemyController)
 	{
 		EnemyController->SetAttackAimActive(true);
 	}
-	CurrentWeapon->StartAttack();
+	if (ChargeId != 0)
+	{
+		if (!CurrentWeapon->FireAttackCharge(ChargeId))
+		{
+			if (IsValid(EnemyController))
+			{
+				EnemyController->SetAttackAimActive(false);
+			}
+			return false;
+		}
+	}
+	else
+	{
+		CurrentWeapon->StartAttack();
+	}
 	SetAttackPhase(EEnemyAttackPhase::Firing);
 	return true;
 }

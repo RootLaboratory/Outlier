@@ -49,16 +49,20 @@ struct OUTLIER_API FOutlierLoadoutSnapshot
 	UPROPERTY()
 	EWeaponSlot CurrentSlot = EWeaponSlot::Primary;
 
-	// Partner는 InventoryComponent가 없고(슈트 지급이 유일 경로) 무기도 하나뿐이라
-	// 별도 PlayerState를 두지 않고 Shooter PlayerState에 같이 싣는다.
-	// 슈트 지급 액터(ASuitInteraction)는 소비 직후 스스로 Destroy 하므로
-	// 이 클래스를 역산할 수 있는 곳이 런타임에 남지 않는다 — 여기 적어두어야 한다.
+	// 슈트가 지급한 두 Partner 무기는 Shooter PlayerState에 함께 저장한다.
+	UPROPERTY()
+	TSubclassOf<AWeaponBase> PartnerPistolClass;
+
+	UPROPERTY()
+	TSubclassOf<AWeaponBase> PartnerLaserClass;
+
+	// 이전 체크포인트에 기록된 단일 Partner 무기의 호환 필드다.
 	UPROPERTY()
 	TSubclassOf<AWeaponBase> PartnerWeaponClass;
 
 	bool IsEmpty() const
 	{
-		if (PartnerWeaponClass)
+		if (PartnerPistolClass || PartnerLaserClass || PartnerWeaponClass)
 		{
 			return false;
 		}
@@ -78,6 +82,8 @@ struct OUTLIER_API FOutlierLoadoutSnapshot
 	{
 		SlotSnapshots.Reset();
 		CurrentSlot = EWeaponSlot::Primary;
+		PartnerPistolClass = nullptr;
+		PartnerLaserClass = nullptr;
 		PartnerWeaponClass = nullptr;
 	}
 };

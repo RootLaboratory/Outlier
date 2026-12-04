@@ -5,6 +5,11 @@
 #include "Engine/World.h"
 #include "OutlierPlayerState.h"
 
+namespace
+{
+constexpr double OffscreenArrowGap = 4.0;
+}
+
 UPairPositionMarkerWidget::UPairPositionMarkerWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer), TargetRole(EOutlierPlayerRole::None)
 {
@@ -18,6 +23,11 @@ void UPairPositionMarkerWidget::NativeConstruct()
 	Super::NativeConstruct();
 	ApplyRoleIcon();
 	SetRearIndicatorVisible(false);
+	if (OffscreenArrow)
+	{
+		OffscreenArrow->SetRenderTransformPivot(FVector2D(0.5));
+		UpdateOffscreenArrow(FVector2D::ZeroVector);
+	}
 	StopDamagePulse();
 }
 
@@ -27,6 +37,47 @@ void UPairPositionMarkerWidget::SetRearIndicatorVisible(bool bVisible)
 	{
 		RearIndicator->SetVisibility(bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
+}
+
+double UPairPositionMarkerWidget::GetOffscreenArrowOrbitRadius(double ArrowHalfDiagonal) const
+{
+	// 두 이미지의 모서리를 포함하는 원 사이에 간격을 두면 대각선에서도 같은 반경으로 돌 수 있다.
+	const double MarkerHalfDiagonal = MarkerSize.Size() * 0.5;
+	return FMath::Max(double(OffscreenArrowRadius), MarkerHalfDiagonal + ArrowHalfDiagonal + OffscreenArrowGap);
+}
+
+double UPairPositionMarkerWidget::GetOffscreenArrowInset() const
+{
+	if (!OffscreenArrow)
+	{
+		return 0.0;
+	}
+
+	// 원형 이동과 이미지 회전을 모두 포함한 범위에서 마커 바깥으로 나오는 길이만 예약한다.
+	const double ArrowHalfDiagonal = FVector2D(OffscreenArrow->GetBrush().GetImageSize()).Size() * 0.5;
+	const double MarkerHalfExtent = FMath::Min(MarkerSize.X, MarkerSize.Y) * 0.5;
+	return GetOffscreenArrowOrbitRadius(ArrowHalfDiagonal) + ArrowHalfDiagonal - MarkerHalfExtent;
+}
+
+void UPairPositionMarkerWidget::UpdateOffscreenArrow(FVector2D EdgeDirection)
+{
+	if (!OffscreenArrow)
+	{
+		return;
+	}
+
+	if (EdgeDirection.IsNearlyZero())
+	{
+		OffscreenArrow->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+
+	// Canvas에서 맞춘 아이콘 중심을 기준으로 화살표를 옮기고, 이미지 자체는 그 자리에서 회전시킨다.
+	const double ArrowHalfDiagonal = FVector2D(OffscreenArrow->GetBrush().GetImageSize()).Size() * 0.5;
+	OffscreenArrow->SetRenderTranslation(EdgeDirection * GetOffscreenArrowOrbitRadius(ArrowHalfDiagonal));
+	const double ScreenAngle = FMath::RadiansToDegrees(FMath::Atan2(EdgeDirection.Y, EdgeDirection.X));
+	OffscreenArrow->SetRenderTransformAngle(FRotator::NormalizeAxis(float(ScreenAngle + OffscreenArrowAngleOffset)));
+	OffscreenArrow->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UPairPositionMarkerWidget::NativeDestruct()

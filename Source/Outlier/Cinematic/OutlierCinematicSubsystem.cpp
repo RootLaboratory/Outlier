@@ -1,4 +1,6 @@
 #include "Cinematic/OutlierCinematicSubsystem.h"
+#include "Misc/Parse.h"
+#include "Misc/CommandLine.h"
 #include "Logging/OutlierLog.h"
 
 #include "Cinematic/OutlierCinematicRegistry.h"
@@ -175,7 +177,7 @@ bool UOutlierCinematicSubsystem::IsPlayerReady() const
 		&& PC->GetWorld() == GetWorld() && IsValid(PS) && PS->GetPairId() != INDEX_NONE
 		&& PS->GetPlayerRole() != EOutlierPlayerRole::None && IsValid(Pawn)
 		&& Pawn->GetController() == PC && Pawn->GetWorld() == GetWorld()
-		&& IsValid(PC->PlayerCameraManager) && Arena && Arena->IsArenaContentReady();
+		&& IsValid(PC->PlayerCameraManager) && Arena && Arena->IsArenaStartContentReady();
 }
 
 bool UOutlierCinematicSubsystem::BeginCinematicInput()
@@ -487,7 +489,18 @@ void UOutlierCinematicSubsystem::ReleaseCinematic(const FGuid& IntroId)
 	if (!bInputRestored)
 		UE_LOG(LogTemp, Error, TEXT("[Cinematic] Input restoration failed after server released Intro=%s"), *IntroId.ToString());
 	// Ready는 시퀀스/카메라 복원이고, 이 응답은 최종 입력 scope 해제까지 끝난 경계다.
-	if (bInputRestored && PC) PC->ServerNotifyPresentationRestored(IntroId, PC->GetPawn());
+	if (bInputRestored && PC)
+	{
+#if !UE_BUILD_SHIPPING
+		const APlayerController* Controller = PC;
+		if (PC->GetPawn() && !Controller->IsMoveInputIgnored() && !Controller->IsLookInputIgnored()
+			&& FParse::Param(FCommandLine::Get(), TEXT("OutlierArenaEntryTiming")))
+		{
+			UE_LOG(LogTemp, Display, TEXT("[ArenaEntryTiming] ControlsAvailable Seconds=%.6f"), FPlatformTime::Seconds());
+		}
+#endif
+		PC->ServerNotifyPresentationRestored(IntroId, PC->GetPawn());
+	}
 }
 
 bool UOutlierCinematicSubsystem::PlayTitleCinematic()

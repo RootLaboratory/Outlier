@@ -2,9 +2,12 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/Engine.h"
+#include "Engine/NetDriver.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Network/OutlierArenaSubsystem.h"
 #include "Network/OutlierMatchRequest.h"
 #include "Network/OutlierMatchmakingSubsystem.h"
 #include "OutlierLobbyIdentitySubsystem.h"
@@ -302,12 +305,165 @@ bool FOutlierPartyJoinIntegrationTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The leader owns the first lobby slot"), LeaderState->GetPendingLobbySlotIndex(), 0);
 	TestEqual(TEXT("The member owns the second lobby slot"), MemberState->GetPendingLobbySlotIndex(), 1);
 
+	TestTrue(TEXT("A pending pair has a stable handoff match ID"), PendingMatch.MatchId.IsValid());
+	for (int32 Attempt = 0; Attempt < 2; ++Attempt)
+	{
+		FOutlierMatchAssignment Assignment;
+		TestTrue(TEXT("The same pending pair can build a handoff assignment again"),
+			Matchmaking->BuildMatchAssignment(LeaderController, MemberController,
+				EOutlierPlayerRole::Shooter, EOutlierPlayerRole::Partner, Assignment, PendingMatch.MatchId));
+		TestEqual(TEXT("Handoff retries keep the pending pair's match ID"), Assignment.MatchId, PendingMatch.MatchId);
+	}
+
 	Matchmaking->Cancel(LeaderController);
 	TestEqual(TEXT("Leaving disbands the premade role pick match"), Matchmaking->PendingRolePickMatches.Num(), 0);
 	TestEqual(TEXT("The remaining member is not moved to solo matchmaking"), Matchmaking->WaitingPlayers.Num(), 0);
 	TestEqual(TEXT("The member lobby state is cleared"), MemberState->GetPendingLobbyMatchId(), INDEX_NONE);
 
 	CleanupWorld();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FOutlierListenArenaAdmissionTest,
+	"Outlier.Network.ListenArenaAdmission.PendingRolePick",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOutlierListenArenaAdmissionTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
+	GameInstance->InitializeStandalone(MakeUniqueObjectName(nullptr, UWorld::StaticClass()));
+	UWorld* World = GameInstance->GetWorld();
+	if (!TestNotNull(TEXT("Listen fixture world"), World))
+	{
+		GameInstance->Shutdown();
+		return false;
+	}
+	World->AddToRoot();
+	ON_SCOPE_EXIT
+	{
+		if (UNetDriver* Driver = World->GetNetDriver())
+		{
+			World->SetNetDriver(nullptr);
+			Driver->SetWorld(nullptr);
+		}
+		GameInstance->Shutdown();
+		World->DestroyWorld(true);
+		World->SetPhysicsScene(nullptr);
+		GEngine->DestroyWorldContext(World);
+		World->RemoveFromRoot();
+	};
+
+	UClass* DriverClass = LoadClass<UNetDriver>(nullptr, TEXT("/Script/OnlineSubsystemUtils.IpNetDriver"));
+	if (!TestNotNull(TEXT("Listen fixture driver class"), DriverClass))
+	{
+		return false;
+	}
+
+	APlayerController* Host = World->SpawnActor<APlayerController>();
+	APlayerController* Guest = World->SpawnActor<APlayerController>();
+	AOutlierPlayerState* HostState = World->SpawnActor<AOutlierPlayerState>();
+	AOutlierPlayerState* GuestState = World->SpawnActor<AOutlierPlayerState>();
+	UOutlierArenaSubsystem* Arena = World->GetSubsystem<UOutlierArenaSubsystem>();
+	UOutlierMatchmakingSubsystem* Matchmaking = GameInstance->GetSubsystem<UOutlierMatchmakingSubsystem>();
+	if (!TestNotNull(TEXT("Host"), Host) || !TestNotNull(TEXT("Guest"), Guest)
+		|| !TestNotNull(TEXT("Host state"), HostState) || !TestNotNull(TEXT("Guest state"), GuestState)
+		|| !TestNotNull(TEXT("Arena subsystem"), Arena) || !TestNotNull(TEXT("Matchmaking subsystem"), Matchmaking))
+	{
+		return false;
+	}
+	Host->SetPlayerState(HostState);
+	Guest->SetPlayerState(GuestState);
+
+	UNetDriver* Driver = NewObject<UNetDriver>(World, DriverClass);
+	Driver->SetWorld(World);
+	World->SetNetDriver(Driver);
+	if (!TestEqual(TEXT("Production admission path runs in Listen mode"), World->GetNetMode(), NM_ListenServer))
+	{
+		return false;
+	}
+
+	auto ConfirmBothRoles = [&]()
+	{
+		FOutlierMatchRequest HostRequest;
+		HostRequest.Controller = Host;
+		FOutlierMatchRequest GuestRequest;
+		GuestRequest.Controller = Guest;
+		return Matchmaking->CreatePendingRolePickMatch(HostRequest, GuestRequest, EOutlierPendingMatchSource::PremadeParty)
+			&& Matchmaking->SelectRoleInPendingMatch(Host, EOutlierPlayerRole::Shooter)
+			&& Matchmaking->SelectRoleInPendingMatch(Guest, EOutlierPlayerRole::Partner);
+	};
+	if (!TestTrue(TEXT("Both roles can be confirmed during initial streaming"), ConfirmBothRoles())
+		|| !TestEqual(TEXT("The existing pending pair is retained"), Matchmaking->PendingRolePickMatches.Num(), 1))
+	{
+		return false;
+	}
+	const FGuid MatchId = Matchmaking->PendingRolePickMatches[0].MatchId;
+	FOutlierMatchSaveContext ContinueSelection;
+	ContinueSelection.bContinue = true;
+	ContinueSelection.SaveId = FGuid::NewGuid();
+	Matchmaking->PendingSaveSelections.Add(Host, ContinueSelection);
+	TestEqual(TEXT("Host sees preparation"), HostState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::Preparing);
+	TestEqual(TEXT("Guest sees preparation"), GuestState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::Preparing);
+	TestTrue(TEXT("A repeated start can be accepted while waiting"), Matchmaking->TryStartPendingMatch(Host));
+	if (!TestEqual(TEXT("The repeated start keeps one request"), Matchmaking->PendingRolePickMatches.Num(), 1))
+	{
+		return false;
+	}
+	TestTrue(TEXT("The repeated start preserves match identity"), Matchmaking->PendingRolePickMatches[0].MatchId == MatchId);
+	TestTrue(TEXT("The repeated start preserves the existing save choice"),
+		Matchmaking->PendingSaveSelections.FindRef(Host).SaveId == ContinueSelection.SaveId);
+
+	Matchmaking->SelectRoleInPendingMatch(Guest, EOutlierPlayerRole::None);
+	TestFalse(TEXT("Unconfirming a role disarms deferred entry"), Matchmaking->PendingRolePickMatches[0].bWaitingForListenArena);
+	TestEqual(TEXT("Unconfirming clears preparation for the other player"), HostState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::None);
+	Matchmaking->SelectRoleInPendingMatch(Guest, EOutlierPlayerRole::Partner);
+
+	// 테스트 월드에는 실제 저장/스폰 환경이 없다. 입장 이벤트가 기존 CreateMatch를 한 번만 호출하는지 확인한다.
+	AddExpectedError(TEXT("Match owner has no persistent local ID"), EAutomationExpectedErrorFlags::Contains, 1);
+	Arena->Arena.bReady = true;
+	Arena->OnArenaShown.Broadcast();
+	Arena->OnArenaShown.Broadcast();
+	++GFrameCounter;
+	World->GetTimerManager().Tick(0.01f);
+	if (!TestEqual(TEXT("A rejected start keeps the role pick in the lobby"), Matchmaking->PendingRolePickMatches.Num(), 1))
+	{
+		return false;
+	}
+	TestFalse(TEXT("Readiness consumes the deferred trigger once"), Matchmaking->PendingRolePickMatches[0].bWaitingForListenArena);
+	TestEqual(TEXT("Ready clears the preparation notice"), HostState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::None);
+
+	Arena->Arena.bReady = false;
+	Matchmaking->TryStartPendingMatch(Guest);
+	Arena->OnArenaShown.Broadcast();
+	Matchmaking->Cancel(Guest);
+	++GFrameCounter;
+	World->GetTimerManager().Tick(0.01f);
+	TestEqual(TEXT("A late readiness event cannot restore a cancelled pair"), Matchmaking->PendingRolePickMatches.Num(), 0);
+	TestEqual(TEXT("Cancel clears host status"), HostState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::None);
+	TestEqual(TEXT("Cancel clears guest status"), GuestState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::None);
+	TestFalse(TEXT("A guest cancellation discards the host's save choice for that pair"),
+		Matchmaking->PendingSaveSelections.Contains(Host));
+
+	if (!TestTrue(TEXT("The pair can confirm again after cancelling"), ConfirmBothRoles()))
+	{
+		return false;
+	}
+	AddExpectedError(TEXT("Listen initial load failed"), EAutomationExpectedErrorFlags::Contains, 1);
+	Arena->MarkListenArenaLoadFailed();
+	Arena->MarkListenArenaLoadFailed();
+	Arena->OnArenaShown.Broadcast();
+	++GFrameCounter;
+	World->GetTimerManager().Tick(0.01f);
+	if (!TestEqual(TEXT("The failed pair remains visible in the lobby"), Matchmaking->PendingRolePickMatches.Num(), 1))
+	{
+		return false;
+	}
+	TestFalse(TEXT("A terminal load failure disarms deferred entry"), Matchmaking->PendingRolePickMatches[0].bWaitingForListenArena);
+	TestEqual(TEXT("Host sees the failure"), HostState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::LoadFailed);
+	TestEqual(TEXT("Guest sees the failure"), GuestState->GetPendingLobbyArenaStatus(), EOutlierLobbyArenaStatus::LoadFailed);
+	TestEqual(TEXT("The guest's confirmed role remains visible in the lobby"), GuestState->GetPendingLobbyRole(), EOutlierPlayerRole::Partner);
 	return true;
 }
 

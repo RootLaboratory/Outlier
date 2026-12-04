@@ -35,6 +35,7 @@ void UOutlierMatchmakingSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 
 void UOutlierMatchmakingSubsystem::Deinitialize()
 {
+	BindListenArena(nullptr);
 	if (UOutlierArenaProcessSubsystem* ProcessSubsystem = GetGameInstance()
 		? GetGameInstance()->GetSubsystem<UOutlierArenaProcessSubsystem>()
 		: nullptr)
@@ -319,6 +320,10 @@ bool UOutlierMatchmakingSubsystem::SelectRoleInPendingMatch(AController* Control
 		{
 			TryCreatePendingRolePickMatch(MatchIndex);
 		}
+		else if (DesiredRole == EOutlierPlayerRole::None && Controller->GetNetMode() == NM_ListenServer)
+		{
+			SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::None);
+		}
 
 		return true;
 	}
@@ -362,8 +367,9 @@ bool UOutlierMatchmakingSubsystem::TryContinuePendingMatch(
 	UOutlierSaveSubSystem* Saves = GetGameInstance()
 		? GetGameInstance()->GetSubsystem<UOutlierSaveSubSystem>() : nullptr;
 	FString Verifier;
+	FGameplayTag ResumeRoomTag;
 	if (!OwnerId.IsValid() || !Saves
-		|| !Saves->ValidateResumeKey(OwnerId, SaveId, ResumeKey, Verifier))
+		|| !Saves->ValidateResumeKey(OwnerId, SaveId, ResumeKey, Verifier, &ResumeRoomTag))
 	{
 		return false;
 	}
@@ -381,6 +387,10 @@ bool UOutlierMatchmakingSubsystem::TryContinuePendingMatch(
 			Selection.SaveId = SaveId;
 			Selection.KeyVerifier = Verifier;
 			Selection.bContinue = true;
+			const FString RoomName = ResumeRoomTag.ToString();
+			const bool bStage3 = RoomName == TEXT("Room.Level03") || RoomName.StartsWith(TEXT("Room.Level03."));
+			const bool bStage4 = RoomName == TEXT("Room.Level04") || RoomName.StartsWith(TEXT("Room.Level04."));
+			Selection.ListenResumeStage = bStage4 ? 4 : (bStage3 ? 3 : 0);
 			return true;
 		}
 	}
@@ -436,11 +446,18 @@ void UOutlierMatchmakingSubsystem::Cancel(AController* Controller)
 			? Match.SecondController.Get()
 			: Match.FirstController.Get();
 		const bool bRequeueRemainingPlayer = Match.ShouldRequeueRemainingPlayer();
+		NotifyListenGuestArenaPreload(Match, false);
 
 		PendingRolePickMatches.RemoveAt(MatchIndex);
 
 		if (OtherController)
 		{
+			// 게스트가 취소해도 리슨 호스트의 이어하기 선택을 다음 매치에 넘기지 않는다.
+			if (Controller->GetNetMode() == NM_ListenServer)
+			{
+				PendingSaveSelections.Remove(OtherController);
+			}
+
 			int32 OtherSlotIndex = INDEX_NONE;
 			if (AOutlierPlayerState* OtherPS = OtherController->GetPlayerState<AOutlierPlayerState>())
 			{
@@ -500,7 +517,13 @@ void UOutlierMatchmakingSubsystem::ReleaseMatch(int32 PairId)
 	}
 }
 
-bool UOutlierMatchmakingSubsystem::BuildMatchAssignment(AController* FirstController, AController* SecondController, EOutlierPlayerRole FirstRole, EOutlierPlayerRole SecondRole, FOutlierMatchAssignment& OutAssignment) const
+bool UOutlierMatchmakingSubsystem::BuildMatchAssignment(
+	AController* FirstController,
+	AController* SecondController,
+	EOutlierPlayerRole FirstRole,
+	EOutlierPlayerRole SecondRole,
+	FOutlierMatchAssignment& OutAssignment,
+	const FGuid& MatchId) const
 {
 	OutAssignment = FOutlierMatchAssignment();
 
@@ -540,7 +563,7 @@ bool UOutlierMatchmakingSubsystem::BuildMatchAssignment(AController* FirstContro
 	const bool bFirstIsShooter =
 		FirstRole == EOutlierPlayerRole::Shooter;
 
-	OutAssignment.MatchId = FGuid::NewGuid();
+	OutAssignment.MatchId = MatchId.IsValid() ? MatchId : FGuid::NewGuid();
 	OutAssignment.Shooter.PlayerId = bFirstIsShooter ? FirstPlayerId : SecondPlayerId;
 	OutAssignment.Shooter.Role	   = EOutlierPlayerRole::Shooter;
 	OutAssignment.Partner.PlayerId = bFirstIsShooter ? SecondPlayerId : FirstPlayerId;
@@ -649,6 +672,7 @@ bool UOutlierMatchmakingSubsystem::CreatePendingRolePickMatch(
 
 	FOutlierPendingRolePickMatch PendingMatch;
 	PendingMatch.PendingMatchId = NextPendingMatchId++;
+	PendingMatch.MatchId = FGuid::NewGuid();
 	PendingMatch.FirstController = First.Controller;
 	PendingMatch.SecondController = Second.Controller;
 	PendingMatch.CreatedTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
@@ -663,6 +687,7 @@ bool UOutlierMatchmakingSubsystem::CreatePendingRolePickMatch(
 	SecondPS->SetPendingLobbyRole(EOutlierPlayerRole::None);
 
 	PendingRolePickMatches.Add(PendingMatch);
+	NotifyListenGuestArenaPreload(PendingMatch, true);
 
 	OUTLIER_LOG(Network, LogTemp, Display,
 		TEXT("[Matchmaking] Pending role pick created Id=%d Source=%s First=%s Second=%s"),
@@ -673,6 +698,25 @@ bool UOutlierMatchmakingSubsystem::CreatePendingRolePickMatch(
 		*First.Controller->GetName(),
 		*Second.Controller->GetName());
 	return true;
+}
+
+void UOutlierMatchmakingSubsystem::NotifyListenGuestArenaPreload(
+	const FOutlierPendingRolePickMatch& Match, bool bStart) const
+{
+	if (!GetWorld() || GetWorld()->GetNetMode() != NM_ListenServer
+		|| Match.Source != EOutlierPendingMatchSource::PremadeParty)
+	{
+		return;
+	}
+
+	for (AController* Controller : {Match.FirstController.Get(), Match.SecondController.Get()})
+	{
+		if (AFrontendPlayerController* Frontend = Cast<AFrontendPlayerController>(Controller);
+			IsValid(Frontend) && !Frontend->IsLocalController())
+		{
+			Frontend->ClientSetListenGuestArenaPreload(Match.MatchId, bStart);
+		}
+	}
 }
 
 FString UOutlierMatchmakingSubsystem::GenerateUniquePartyCode() const
@@ -730,7 +774,8 @@ bool UOutlierMatchmakingSubsystem::CreateMatch(
 	AController* SecondController,
 	EOutlierPlayerRole FirstRole,
 	EOutlierPlayerRole SecondRole,
-	AController* PartyLeader)
+	AController* PartyLeader,
+	const FGuid& MatchId)
 {
 	if (!FirstController || !SecondController)
 	{
@@ -772,7 +817,8 @@ bool UOutlierMatchmakingSubsystem::CreateMatch(
 		SecondController,
 		FirstRole,
 		SecondRole,
-		Assignment))
+		Assignment,
+		MatchId))
 	{
 		UE_LOG(LogTemp, Error,
 			TEXT("[Matchmaking] Failed to build MatchAssignment"));
@@ -890,7 +936,8 @@ bool UOutlierMatchmakingSubsystem::CreateMatch(
 		return false;
 	}
 
-	FOutlierArenaInstance* Arena = ArenaSubsystem->AcquireArena();
+	FOutlierArenaInstance* Arena = ArenaSubsystem->AcquireArena(
+		World->GetNetMode() != NM_ListenServer || SaveContext.bContinue);
 	if (!Arena)
 	{
 		return false;
@@ -921,7 +968,8 @@ bool UOutlierMatchmakingSubsystem::CreateMatch(
 		SecondController,
 		PairId,
 		FirstRole,
-		SecondRole
+		SecondRole,
+		Assignment.MatchId
 	);
 	return true;
 }
@@ -930,6 +978,93 @@ void UOutlierMatchmakingSubsystem::HandleArenaSlotReady()
 {
 	TryDispatchReadyPendingMatches();
 	TryCreateRoleQueueMatch();
+}
+
+void UOutlierMatchmakingSubsystem::BindListenArena(UOutlierArenaSubsystem* ArenaSubsystem)
+{
+	if (ListenArena.Get() == ArenaSubsystem)
+	{
+		return;
+	}
+	if (UOutlierArenaSubsystem* PreviousArena = ListenArena.Get())
+	{
+		PreviousArena->OnArenaShown.RemoveAll(this);
+		PreviousArena->OnListenInitialContentReady.RemoveAll(this);
+		PreviousArena->OnListenBackgroundLoadFailed.RemoveAll(this);
+		PreviousArena->OnListenArenaLoadFailed.RemoveAll(this);
+		if (UWorld* PreviousWorld = PreviousArena->GetWorld())
+		{
+			PreviousWorld->GetTimerManager().ClearTimer(ListenAdmissionTimerHandle);
+		}
+	}
+	ListenAdmissionTimerHandle.Invalidate();
+
+	ListenArena = ArenaSubsystem;
+	if (ArenaSubsystem)
+	{
+		ArenaSubsystem->OnArenaShown.AddUObject(this, &ThisClass::HandleListenArenaShown);
+		ArenaSubsystem->OnListenInitialContentReady.AddUObject(this, &ThisClass::HandleListenArenaShown);
+		ArenaSubsystem->OnListenBackgroundLoadFailed.AddUObject(this, &ThisClass::HandleListenArenaShown);
+		ArenaSubsystem->OnListenArenaLoadFailed.AddUObject(this, &ThisClass::HandleListenArenaLoadFailed);
+	}
+}
+
+void UOutlierMatchmakingSubsystem::HandleListenArenaShown()
+{
+	UWorld* World = GetWorld();
+	if (!World || ListenAdmissionTimerHandle.IsValid())
+	{
+		return;
+	}
+
+	// 스트리밍 알림과 다른 구독자의 초기화가 끝난 다음, 기존 매치 시작 경로로 진입한다.
+	ListenAdmissionTimerHandle = World->GetTimerManager().SetTimerForNextTick(
+		this, &ThisClass::DispatchWaitingListenMatches);
+}
+
+void UOutlierMatchmakingSubsystem::DispatchWaitingListenMatches()
+{
+	ListenAdmissionTimerHandle.Invalidate();
+
+	// 페어 시작 중 Logout이 재진입할 수 있으므로 성공하면 현재 인덱스부터 다시 확인한다.
+	for (int32 MatchIndex = 0; MatchIndex < PendingRolePickMatches.Num();)
+	{
+		if (PendingRolePickMatches[MatchIndex].bWaitingForListenArena
+			&& TryCreatePendingRolePickMatch(MatchIndex))
+		{
+			continue;
+		}
+		++MatchIndex;
+	}
+}
+
+void UOutlierMatchmakingSubsystem::HandleListenArenaLoadFailed()
+{
+	for (FOutlierPendingRolePickMatch& Match : PendingRolePickMatches)
+	{
+		if (Match.bWaitingForListenArena)
+		{
+			SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::LoadFailed);
+		}
+	}
+}
+
+void UOutlierMatchmakingSubsystem::SetListenArenaStatus(
+	FOutlierPendingRolePickMatch& Match, EOutlierLobbyArenaStatus Status)
+{
+	Match.bWaitingForListenArena = Status == EOutlierLobbyArenaStatus::Preparing;
+	for (AController* Controller : {Match.FirstController.Get(), Match.SecondController.Get()})
+	{
+		if (!IsValid(Controller))
+		{
+			continue;
+		}
+		AOutlierPlayerState* PS = Controller->GetPlayerState<AOutlierPlayerState>();
+		if (IsValid(PS) && PS->GetPendingLobbyMatchId() == Match.PendingMatchId)
+		{
+			PS->SetPendingLobbyArenaStatus(Status);
+		}
+	}
 }
 
 void UOutlierMatchmakingSubsystem::TryDispatchReadyPendingMatches()
@@ -958,17 +1093,67 @@ bool UOutlierMatchmakingSubsystem::TryCreatePendingRolePickMatch(int32 MatchInde
 		return false;
 	}
 
-	FOutlierPendingRolePickMatch PendingMatch = PendingRolePickMatches[MatchIndex];
+	FOutlierPendingRolePickMatch& Match = PendingRolePickMatches[MatchIndex];
+	if (UWorld* World = GetWorld(); World && World->GetNetMode() == NM_ListenServer)
+	{
+		for (const AController* Controller : {Match.ShooterController.Get(), Match.PartnerController.Get()})
+		{
+			const EOutlierPlayerRole ExpectedRole = Controller == Match.ShooterController.Get()
+				? EOutlierPlayerRole::Shooter : EOutlierPlayerRole::Partner;
+			const AOutlierPlayerState* PS = IsValid(Controller) && Controller->GetWorld() == World
+				? Controller->GetPlayerState<AOutlierPlayerState>() : nullptr;
+			if (!IsValid(PS) || PS->GetPendingLobbyMatchId() != Match.PendingMatchId
+				|| PS->GetPendingLobbyRole() != ExpectedRole)
+			{
+				SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::None);
+				return false;
+			}
+		}
+
+		UOutlierArenaSubsystem* ArenaSubsystem = World->GetSubsystem<UOutlierArenaSubsystem>();
+		BindListenArena(ArenaSubsystem);
+		AController* Shooter = Match.ShooterController.Get();
+		AController* Host = Shooter->IsLocalController() ? Shooter : Match.PartnerController.Get();
+		const FOutlierMatchSaveContext* Save = PendingSaveSelections.Find(Host);
+		// 이어하기는 위치 복원과 세대 전환에 전체 스트리밍 목록을 사용한다.
+		const bool bRequireFullContent = Save && Save->bContinue;
+		if (ArenaSubsystem && bRequireFullContent)
+		{
+			ArenaSubsystem->PrioritizeListenStage(Save->ListenResumeStage);
+		}
+		const EOutlierListenArenaAdmission Admission = ArenaSubsystem
+			? ArenaSubsystem->GetListenArenaAdmission(bRequireFullContent) : EOutlierListenArenaAdmission::Failed;
+
+		// 초기 Stage 또는 전체 준비 신호를 받으면 같은 역할 선택 요청을 다시 평가한다.
+		if (Admission == EOutlierListenArenaAdmission::Loading)
+		{
+			SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::Preparing);
+			return false;
+		}
+		if (Admission == EOutlierListenArenaAdmission::Failed)
+		{
+			SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::LoadFailed);
+			return false;
+		}
+		SetListenArenaStatus(Match, EOutlierLobbyArenaStatus::None);
+		if (Admission == EOutlierListenArenaAdmission::Busy)
+		{
+			return false;
+		}
+	}
+
+	FOutlierPendingRolePickMatch PendingMatch = Match;
 	PendingRolePickMatches.RemoveAt(MatchIndex);
 
 	// StartMatchedPair가 기존 Frontend Controller를 교체하면 Logout -> Cancel이 재진입한다.
-	// 매치를 먼저 소비하고, Arena가 아직 준비되지 않은 경우에만 원래 위치로 복구한다.
+	// 매치를 먼저 소비하고, 인계하지 못하면 확정된 역할과 MatchId를 함께 큐에 돌려놓는다.
 	if (!CreateMatch(
 		PendingMatch.ShooterController.Get(),
 		PendingMatch.PartnerController.Get(),
 		EOutlierPlayerRole::Shooter,
 		EOutlierPlayerRole::Partner,
-		PendingMatch.FirstController.Get()))
+		PendingMatch.FirstController.Get(),
+		PendingMatch.MatchId))
 	{
 		PendingRolePickMatches.Insert(
 			MoveTemp(PendingMatch),

@@ -17,6 +17,7 @@ class ULevelStreamingDynamic;
 class AActor;
 class FDataValidationContext;
 class UOutlierAudioSubsystem;
+class UOutlierArenaSettings;
 class AOutlierDeathDebrisActor;
 
 UENUM(BlueprintType)
@@ -42,6 +43,7 @@ enum class EOutlierGameplayReloadFailure : uint8
 };
 
 DECLARE_MULTICAST_DELEGATE(FOnArenaShown);
+DECLARE_MULTICAST_DELEGATE(FOnListenArenaLoadFailed);
 DECLARE_MULTICAST_DELEGATE(FOnArenaReleased);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnArenaGameplayGenerationEvent, uint32 /*Generation*/);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(
@@ -54,6 +56,14 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(
 	uint32 /*Generation*/,
 	EOutlierGameplayReloadFailure /*Failure*/);
 
+enum class EOutlierListenArenaAdmission : uint8
+{
+	Loading,
+	Ready,
+	Busy,
+	Failed
+};
+
 UCLASS()
 class OUTLIER_API UOutlierArenaSubsystem : public UWorldSubsystem
 {
@@ -64,9 +74,11 @@ public:
 	virtual void Deinitialize() override;
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
-	FOutlierArenaInstance* AcquireArena();
+	FOutlierArenaInstance* AcquireArena(bool bRequireFullContent = true);
+	EOutlierListenArenaAdmission GetListenArenaAdmission(bool bRequireFullContent = false) const;
 	void ReleaseArena();
-	void EnsureArenaLoaded();
+	void EnsureArenaLoaded(const FGuid& MatchId = FGuid(), bool bUseStageBootstrap = false);
+	void SetListenGuestArenaPreload(const FGuid& MatchId, bool bStart);
 	uint32 ReserveGameplayGeneration();
 	void CancelGameplayGeneration(uint32 Generation);
 	bool CommitGameplayGeneration(uint32 Generation);
@@ -102,6 +114,10 @@ public:
 	const UWorld* GetArenaWorld() const;
 	bool IsArenaReady() const;
 	bool IsArenaContentReady() const;
+	bool IsArenaStartContentReady() const;
+	bool UsesListenStageBootstrap() const { return !ListenStageByLevel.IsEmpty(); }
+	bool IsArenaDestinationStageReady(const AActor* Destination) const;
+	void PrioritizeListenStage(uint8 Stage);
 	FGameOverStreamingStatus GetGameOverStreamingStatus(
 		const TArray<FWorldPartitionStreamingSource>& Sources) const;
 	uint32 GetGameplayGeneration() const { return GameplayGeneration; }
@@ -116,6 +132,9 @@ public:
 		bool bLevelsShown);
 
 	FOnArenaShown OnArenaShown;
+	FOnArenaShown OnListenInitialContentReady;
+	FOnListenArenaLoadFailed OnListenBackgroundLoadFailed;
+	FOnListenArenaLoadFailed OnListenArenaLoadFailed;
 	FOnArenaReleased OnArenaReleased;
 	FOnArenaGameplayGenerationEvent OnArenaGameplayReloadStarted;
 	FOnArenaGameplayGenerationEvent OnArenaGameplayUnloaded;
@@ -169,9 +188,19 @@ private:
 	void PreloadArena();
 	bool ResolveGameplaySublevels(const UWorld* ArenaWorld);
 	bool ResolvePersistentGameplayLevels();
-	bool CreateListenGameplayLevels();
-	ULevelStreamingDynamic* LoadLevelInstance(
-		const TSoftObjectPtr<UWorld>& Map, const FString& InstanceName);
+	bool CreateListenGameplayLevels(bool bMakeVisible);
+	bool HasInitialStreamingFailure(bool bRequireFullContent = true) const;
+	void ResolveListenStages(const UOutlierArenaSettings& Settings);
+	void ShowListenGuestPreloadedLevels(bool bUseStageBootstrap);
+	bool IsListenStageReady(uint8 Stage) const;
+	void RequestListenStage(uint8 Stage);
+	void RequestNextListenStage();
+	void DiscardListenGuestArenaPreload();
+	void QueueArenaInstancesForRemoval();
+	void BeginInitialListenStreamingPriority();
+	void EndInitialListenStreamingPriority();
+	ULevelStreamingDynamic* LoadLevelInstance(const TSoftObjectPtr<UWorld>& Map, const FString& InstanceName,
+		bool bMakeVisible = true, bool bStartLoaded = true);
 	void RequestGameplayLevelsLoaded(bool bLoaded);
 	bool AreGameplayLevelsUnloaded() const;
 	bool AreGameplayLevelsShown() const;
@@ -182,6 +211,7 @@ private:
 	// void LogGameplayLevelState(uint32 Generation, const TCHAR* Event) const;
 	void EnsureArenaPollTicker();
 	void RefreshArenaReadyState();
+	void MarkListenArenaLoadFailed();
 
 	UPROPERTY(Transient)
 	FOutlierArenaInstance Arena;
@@ -193,11 +223,16 @@ private:
 	TOptional<FPendingGameplayReload> PendingGameplayReload;
 	FTSTicker::FDelegateHandle ArenaPollTickerHandle;
 	TArray<TSoftObjectPtr<UWorld>> GameplaySublevels;
+	TArray<uint8> ListenStageByLevel;
+	bool bListenStageRequested[5] = {};
+	uint8 PriorityListenStage = 0;
 	TSoftObjectPtr<UWorld> ArenaLevel;
 	uint32 GameplayGeneration = 0;
 	uint32 LastReservedGameplayGeneration = 0;
 	uint32 ReservedGameplayGeneration = 0;
 	friend class FOutlierArenaGenerationTransitionTest;
+	friend class FOutlierInitialListenStreamingTest;
+	friend class FOutlierListenArenaAdmissionTest;
 	friend class FOutlierPresetGuideLifecycleTest;
 	friend class FLevel1SuitUpgradeDoorTest;
 	friend class FStatAllocatorCompletionTest;
@@ -211,5 +246,13 @@ private:
 	bool bPreloadAfterRelease = false;
 	bool bArenaShownBroadcast = false;
 	bool bInitialLoadStallLogged = false;
+	bool bListenArenaInitialReady = false;
+	bool bListenArenaLoadFailed = false;
+	bool bOwnsInitialListenStreamingPriority = false;
 	double InitialLoadStartTime = 0.0;
+	FGuid ListenGuestPreloadMatchId;
+	bool bListenGuestPreloadAdmitted = false;
+	bool bListenGuestUsesStageBootstrap = false;
+	bool bListenInitialContentAnnounced = false;
+	bool bListenBackgroundFailureAnnounced = false;
 };

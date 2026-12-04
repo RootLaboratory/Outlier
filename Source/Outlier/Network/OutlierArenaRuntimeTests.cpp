@@ -13,6 +13,7 @@
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/World.h"
 #include "Engine/Level.h"
+#include "GameFramework/WorldSettings.h"
 #include "OutlierGameMode.h"
 #include "OutlierPlayerState.h"
 #include "FirstPerson/FirstPersonPlayerController.h"
@@ -116,6 +117,166 @@ bool FOutlierArenaMapContractTest::RunTest(const FString& Parameters)
 }
 
 #if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FOutlierInitialListenStreamingTest,
+	"Outlier.Network.SingleArena.InitialListenStreaming",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOutlierInitialListenStreamingTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
+		MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("InitialListenStreaming")));
+	if (!TestNotNull(TEXT("Isolated streaming world"), World))
+	{
+		return false;
+	}
+	World->AddToRoot();
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+		World->RemoveFromRoot();
+	};
+
+	UOutlierArenaSubsystem* Arena = World->GetSubsystem<UOutlierArenaSubsystem>();
+	AWorldSettings* WorldSettings = World->GetWorldSettings();
+	FObjectPropertyBase* LoadedLevelProperty = FindFProperty<FObjectPropertyBase>(
+		ULevelStreaming::StaticClass(), TEXT("LoadedLevel"));
+	if (!TestNotNull(TEXT("Arena subsystem"), Arena)
+		|| !TestNotNull(TEXT("Fixture can supply loaded packages"), LoadedLevelProperty)
+		|| !TestNotNull(TEXT("World settings"), WorldSettings))
+	{
+		return false;
+	}
+
+	ULevelStreamingDynamic* Anchor = NewObject<ULevelStreamingDynamic>(World);
+	ULevelStreamingDynamic* Environment = NewObject<ULevelStreamingDynamic>(World);
+	ULevelStreamingDynamic* Gameplay = NewObject<ULevelStreamingDynamic>(World);
+	ULevel* EnvironmentLevel = NewObject<ULevel>(World);
+	ULevel* GameplayLevel = NewObject<ULevel>(World);
+	LoadedLevelProperty->SetObjectPropertyValue_InContainer(Anchor, World->PersistentLevel);
+	LoadedLevelProperty->SetObjectPropertyValue_InContainer(Environment, EnvironmentLevel);
+	LoadedLevelProperty->SetObjectPropertyValue_InContainer(Gameplay, GameplayLevel);
+	Environment->SetShouldBeVisible(true);
+	Gameplay->SetShouldBeVisible(true);
+
+	Arena->Arena.StreamingLevel = Anchor;
+	Arena->GameplayStreamingLevels = {Environment, Gameplay};
+	Arena->GameplaySublevels = {
+		TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Game/Tests/Environment.Environment"))),
+		TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Game/Tests/Gameplay.Gameplay")))};
+	Arena->bGameplayLevelsResolved = true;
+	Arena->BeginInitialListenStreamingPriority();
+	TestTrue(TEXT("Initial streaming uses the world's local priority"), WorldSettings->bHighPriorityLoadingLocal);
+
+	int32 ShownCount = 0;
+	Arena->OnArenaShown.AddLambda([&ShownCount]() { ++ShownCount; });
+	World->PersistentLevel->bIsVisible = true;
+	EnvironmentLevel->bIsVisible = true;
+	Arena->RefreshArenaReadyState();
+	TestEqual(TEXT("Visibility requests alone do not admit the pair"), ShownCount, 0);
+	GameplayLevel->bIsVisible = true;
+	Arena->RefreshArenaReadyState();
+	Arena->RefreshArenaReadyState();
+	TestEqual(TEXT("The arena is announced once when every required level is shown"), ShownCount, 1);
+	TestFalse(TEXT("Readiness restores the normal streaming budget"), WorldSettings->bHighPriorityLoadingLocal);
+
+	// Stage별 두 레벨을 따로 표시해 초기 입장과 후속 로드의 경계를 확인한다.
+	Arena->GameplaySublevels.Reset();
+	Arena->GameplayStreamingLevels.Reset();
+	Arena->bArenaShownBroadcast = false;
+	UOutlierArenaSettings* StageSettings = NewObject<UOutlierArenaSettings>();
+	StageSettings->ListenStageMaps.Reset();
+	TArray<ULevel*> StageLevels;
+	for (int32 Stage = 1; Stage <= 4; ++Stage)
+	{
+		FOutlierListenStageMaps& StageMaps = StageSettings->ListenStageMaps.AddDefaulted_GetRef();
+		StageMaps.Stage = Stage;
+		for (TSoftObjectPtr<UWorld>* MapRef : {&StageMaps.Environment, &StageMaps.Gameplay})
+		{
+			const FString Map = FString::Printf(TEXT("FixtureMap%d"), StageLevels.Num());
+			const FString Path = FString::Printf(TEXT("/Game/Tests/%s.%s"), *Map, *Map);
+			ULevelStreamingDynamic* Streaming = NewObject<ULevelStreamingDynamic>(World);
+			ULevel* Loaded = NewObject<ULevel>(World);
+			*MapRef = TSoftObjectPtr<UWorld>(FSoftObjectPath(Path));
+			Arena->GameplaySublevels.Add(*MapRef);
+			Arena->GameplayStreamingLevels.Add(Streaming);
+			LoadedLevelProperty->SetObjectPropertyValue_InContainer(Streaming, Loaded);
+			StageLevels.Add(Loaded);
+			Loaded->bIsVisible = Stage == 1;
+		}
+	}
+	StageSettings->ListenStageMaps.Swap(0, 3);
+	Arena->ResolveListenStages(*StageSettings);
+	TestTrue(TEXT("Stage assignment follows configured assets and Stage IDs"), Arena->UsesListenStageBootstrap());
+	for (int32 Index = 0; Index < Arena->GameplayStreamingLevels.Num(); ++Index)
+	{
+		Arena->GameplayStreamingLevels[Index]->SetShouldBeLoaded(Index < 4);
+	}
+	Arena->ShowListenGuestPreloadedLevels(true);
+	TestTrue(TEXT("New game shows the preloaded stages"), Arena->GameplayStreamingLevels[3]->ShouldBeVisible());
+	TestFalse(TEXT("Admission leaves Stage 3 unloaded"), Arena->GameplayStreamingLevels[4]->ShouldBeLoaded());
+	TestFalse(TEXT("Admission leaves Stage 4 hidden"), Arena->GameplayStreamingLevels[6]->ShouldBeVisible());
+	StageLevels[2]->bIsVisible = true;
+	Arena->RefreshArenaReadyState();
+	TestFalse(TEXT("Stage 2 Env alone cannot admit"), Arena->IsArenaStartContentReady());
+	StageLevels[3]->bIsVisible = true;
+	int32 EarlyReadyCount = 0;
+	Arena->OnListenInitialContentReady.AddLambda([&EarlyReadyCount]() { ++EarlyReadyCount; });
+	Arena->RefreshArenaReadyState();
+	Arena->RefreshArenaReadyState();
+	TestEqual(TEXT("Early readiness is announced once"), EarlyReadyCount, 1);
+	TestTrue(TEXT("A new Listen pair may enter while later stages are pending"), Arena->IsArenaStartContentReady());
+	TestFalse(TEXT("Reloads and full admission still require all levels"), Arena->IsArenaContentReady());
+	TestEqual(TEXT("New match may be admitted"), Arena->GetListenArenaAdmission(), EOutlierListenArenaAdmission::Ready);
+	TestEqual(TEXT("Continue waits for full readiness"), Arena->GetListenArenaAdmission(true), EOutlierListenArenaAdmission::Loading);
+	Arena->RequestNextListenStage();
+	TestTrue(TEXT("Stage 3 is requested first"), Arena->GameplayStreamingLevels[4]->ShouldBeVisible());
+	TestFalse(TEXT("Stage 4 waits for Stage 3"), Arena->GameplayStreamingLevels[6]->ShouldBeVisible());
+	Arena->PrioritizeListenStage(4);
+	Arena->RequestNextListenStage();
+	TestTrue(TEXT("A Stage 4 restore can prioritize its destination"), Arena->GameplayStreamingLevels[6]->ShouldBeVisible());
+	StageLevels[4]->bIsVisible = true;
+	TestFalse(TEXT("A later destination also needs its Gameplay level"), Arena->IsListenStageReady(3));
+	StageLevels[5]->bIsVisible = true;
+	TestTrue(TEXT("A destination is ready after both of its levels are visible"), Arena->IsListenStageReady(3));
+	for (ULevel* Loaded : StageLevels)
+	{
+		Loaded->bIsVisible = true;
+	}
+	Arena->RefreshArenaReadyState();
+	TestEqual(TEXT("The full Arena event remains separate"), ShownCount, 2);
+	TestTrue(TEXT("All eight visible levels complete the full readiness check"), Arena->IsArenaContentReady());
+
+	// 선로딩 인스턴스를 재사용하는 이어하기는 보류 플래그를 모두 해제한다.
+	for (ULevelStreaming* Streaming : Arena->GameplayStreamingLevels)
+	{
+		Streaming->SetShouldBeLoaded(false);
+		Streaming->SetShouldBeVisible(false);
+	}
+	Arena->ShowListenGuestPreloadedLevels(false);
+	TestFalse(TEXT("Continue clears the staged admission policy"), Arena->UsesListenStageBootstrap());
+	for (const ULevelStreaming* Streaming : Arena->GameplayStreamingLevels)
+	{
+		TestTrue(TEXT("Continue requests every registered level"), Streaming->ShouldBeLoaded());
+		TestTrue(TEXT("Continue requests visibility for every registered level"), Streaming->ShouldBeVisible());
+	}
+	StageSettings->ListenStageMaps[0].Environment = StageSettings->ListenStageMaps[1].Environment;
+	Arena->ResolveListenStages(*StageSettings);
+	TestFalse(TEXT("Duplicate asset references keep the full readiness path"), Arena->UsesListenStageBootstrap());
+
+	Arena->BeginInitialListenStreamingPriority();
+	Arena->ReleaseArena();
+	TestFalse(TEXT("Release clears the priority set by the arena"), WorldSettings->bHighPriorityLoadingLocal);
+	TestTrue(TEXT("All released stages are removed from the Arena list"), Arena->GameplayStreamingLevels.IsEmpty());
+
+	WorldSettings->bHighPriorityLoadingLocal = true;
+	Arena->BeginInitialListenStreamingPriority();
+	Arena->EndInitialListenStreamingPriority();
+	TestTrue(TEXT("The arena preserves an existing priority request"), WorldSettings->bHighPriorityLoadingLocal);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FOutlierArenaGenerationTransitionTest,
 	"Outlier.Network.SingleArena.GenerationTransition",

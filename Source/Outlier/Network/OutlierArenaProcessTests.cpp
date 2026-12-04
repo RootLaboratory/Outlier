@@ -27,13 +27,15 @@ bool FOutlierArenaCountSettingTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Arena Count is backed by Game config"), CountProperty->HasAnyPropertyFlags(CPF_Config));
 	TestEqual(TEXT("Project Settings shows Arena Count"), CountProperty->GetDisplayNameText().ToString(), FString(TEXT("Arena Count")));
-	TestEqual(TEXT("Minimum count is one"), CountProperty->GetMetaData(TEXT("ClampMin")), FString(TEXT("1")));
-	TestEqual(TEXT("Maximum count is sixteen"), CountProperty->GetMetaData(TEXT("ClampMax")), FString(TEXT("16")));
+	TestEqual(TEXT("The settings minimum matches the runtime minimum"), CountProperty->GetMetaData(TEXT("ClampMin")),
+		FString::FromInt(FOutlierArenaSlotRegistry::MinSlotCount));
+	TestEqual(TEXT("The settings maximum matches the runtime maximum"), CountProperty->GetMetaData(TEXT("ClampMax")),
+		FString::FromInt(FOutlierArenaSlotRegistry::MaxSlotCount));
 
 	// Project Settings와 같은 방식으로 속성 하나를 임시 파일에 저장한다.
 	const FString ConfigPath = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), TEXT("ArenaCount"), TEXT(".ini"));
 	UOutlierArenaSettings* Settings = NewObject<UOutlierArenaSettings>();
-	for (const int32 Count : {6, 2})
+	for (const int32 Count : {64, 256, 2})
 	{
 		CountProperty->SetPropertyValue_InContainer(Settings, Count);
 		Settings->UpdateSinglePropertyInConfigFile(CountProperty, ConfigPath);
@@ -63,7 +65,7 @@ bool FOutlierArenaSlotRegistryTest::RunTest(const FString& Parameters)
 	{
 		int32 RequestedCount;
 		int32 ExpectedCount;
-	} Cases[] = {{1, 1}, {2, 2}, {4, 4}, {6, 6}, {16, 16}, {0, 1}, {17, 16}};
+	} Cases[] = {{1, 1}, {2, 2}, {4, 4}, {6, 6}, {16, 16}, {17, 17}, {64, 64}, {256, 256}, {0, 1}, {257, 256}};
 
 	for (const auto& Case : Cases)
 	{
@@ -97,6 +99,10 @@ bool FOutlierArenaSlotRegistryTest::RunTest(const FString& Parameters)
 
 		TestTrue(TEXT("An allocated Slot can enter InMatch"), Registry.MarkInMatch(0, FirstMatchId));
 		TestTrue(TEXT("An active Match can enter Releasing"), Registry.MarkReleasing(0, FirstMatchId));
+		TestFalse(TEXT("A duplicate release cannot restart the release grace period"),
+			Registry.MarkReleasing(0, FirstMatchId));
+		TestFalse(TEXT("A releasing Slot cannot be allocated to a new Match"),
+			Registry.TryAllocate(FGuid::NewGuid(), AllocatedSlot));
 		TestTrue(TEXT("A stopped Worker enters Failed"), Registry.MarkFailed(0));
 		TestTrue(TEXT("A replacement Worker enters Starting"), Registry.MarkStarting(0, 200));
 		TestFalse(TEXT("A Starting replacement cannot be allocated"), Registry.TryAllocate(FGuid::NewGuid(), AllocatedSlot));
