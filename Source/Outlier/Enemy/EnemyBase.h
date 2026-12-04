@@ -844,11 +844,16 @@ public:
 	bool UpdateTargetAttackAim(float DeltaTime);
 	bool IsTargetAttackAimReady() const;
 	void NotifyTargetAttackShotConsumed();
+	void BeginStationaryFireReposition(AActor* Target);
+	void EndStationaryFireReposition(bool bKeepRequest = false);
+	void RequestStationaryFireReposition();
+	bool HasStationaryFireRepositionRequest() const;
+	AActor* ConsumeStationaryFireRepositionRequest();
 	bool ConsumeTargetAttackResume();
 	void RememberTargetAttackPreparation();
 	void RememberTargetAttackRecovery(float Duration);
 	float GetTargetAttackRecoveryRemaining() const;
-	bool StartAttackLocation(const FVector& TargetLocation);
+	bool StartAttackLocation(const FVector& TargetLocation, uint32 ChargeId = 0);
 	bool StartPossessedAttackBurst();
 
 	// 반복 공격 중 조준 방향만 갱신한다. 무기 발사 주기 자체는 ARangedWeaponBase가 관리한다.
@@ -1402,6 +1407,9 @@ protected:
 	bool bHasTargetAttackPreparationDuration = false;
 	bool bTargetAttackAimWasReady = false;
 	bool bTargetAttackFirstShotConsumed = false;
+	TWeakObjectPtr<AActor> StationaryFireTarget;
+	bool bStationaryFireShotConsumed = false;
+	bool bStationaryFireRepositionRequested = false;
 	mutable uint8 LastTargetAttackWaitReason = 255;
 	void LogTargetAttackReadiness(const TCHAR* Stage) const;
 	double TargetAttackRecoveryEndsAt = 0.0;

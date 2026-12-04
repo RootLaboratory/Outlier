@@ -6,6 +6,7 @@
 #include "Weapon/WeaponBase.h"
 #include "Weapon/WeaponRecoilCalculation.h"
 #include "Weapon/WeaponRecoilRow.h"
+#include "Weapon/WeaponBloomRow.h"
 #include "Engine/DataTable.h"
 #include "RangedWeaponBase.generated.h"
 
@@ -61,6 +62,7 @@ class OUTLIER_API ARangedWeaponBase : public AWeaponBase
 {
 	GENERATED_BODY()
 	friend class FPartnerRebootInputTest;
+	friend class FOutlierGasWeaponReuseCooldownTest;
 	friend class UShooterCombatComponent;
 	friend struct FWallShotProbeAccess;
 
@@ -123,7 +125,7 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Magazine")
 	FName LeftHandMagazineSocketName = FName("Magazine");
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Cooldown")
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Cooldown")
 	float ReuseCooldown = 0.0f;
 
 	// 탄약이 양수에서 0으로 바뀔 때 소유자에게 재생한다. 기본 태그는 Rifle에만 지정한다.
@@ -196,17 +198,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
 	TObjectPtr<UDataTable> WeaponBloomTable;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> CoreBloomTable;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> CoreRecoilTable;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
 	FName BloomProfileId;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
-	TObjectPtr<UDataTable> WeaponProjectileTable;
-
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Data")
-	FName ProjectileProfileId;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
-	FDataTableRowHandle ProjectileDataRow;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data|Recoil")
 	FDataTableRowHandle HipRecoilDataRow;
@@ -221,14 +220,7 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Data")
 	TObjectPtr<UWeaponFeedbackDefinition> FeedbackDefinition;
 
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Projectile")
-	float ProjectileSpeedCmPerSec = 0.0f;
-
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Projectile")
-	float ProjectileMaxRangeCm = 0.0f;
-
-	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Weapon|Projectile")
-	float ProjectileStunTime = 0.0f;
+	float StunDurationSeconds = 0.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ADS|Sight")
 	FName SightAimScalarParamName = TEXT("Flag");
@@ -288,9 +280,8 @@ protected:
 protected:
 	virtual void InitializeFromDataTables() override;
 
-	virtual void InitializeBloomFromDataTable();
-	virtual void InitializeRecoilFromDataTable();
-	virtual void InitializeProjectileFromDataTable();
+	void InitializeBloomFromDataTable(FName CoreBloomProfileId);
+	void InitializeRecoilFromDataTable(FName RecoilProfileId);
 	virtual void ApplyFeedbackDefinition();
 	// 실제 서버 충돌 결과를 사용하는 파생 무기의 연출 확장점.
 	virtual void OnHitscanShotResolved(const FVector& ShotStart, const FVector& TraceEnd, const FVector& ImpactNormal,
@@ -302,9 +293,11 @@ protected:
 	void HideSightPresentation();
 	void ApplyMagazineMeshSettings();
 	void HideHandMagazine();
-	void RefreshBloomSettingsFromState();
+	virtual void RefreshBloomSettingsFromState();
 	void RefreshRecoilSettingsFromState();
-	void CacheRecoilProfiles();
+	TArray<FWeaponBloomRow> CachedBloomRows;
+	TOptional<FWeaponBloomRow> CachedDefaultBloomRow;
+	void ApplyBloomSettings(const FWeaponBloomRow& Row);
 	FVector2D GetNormalizedLastShotDirection() const;
 	void ApplyLocalRecoilPresentation(
 		const FVector2D& NormalizedShotDirection,
@@ -373,6 +366,13 @@ public:
 	void ReleaseAttack();
 	virtual void StartAttack() override;
 	virtual void StopAttack() override;
+	// 서버 호출자는 시작 시 받은 ID로만 해당 차징을 발사하거나 취소한다.
+	uint32 BeginAttackCharge(float Duration, float MaxHoldDuration = 0.0f);
+	bool IsAttackChargeActive(uint32 ChargeId) const;
+	bool IsAttackChargeReady(uint32 ChargeId) const;
+	bool FireAttackCharge(uint32 ChargeId);
+	bool ReleaseAttackCharge(uint32 ChargeId);
+	bool CancelAttackCharge(uint32 ChargeId);
 	// 해킹처럼 공격 수명을 끊는 경계에서는 이전 버스트의 회복까지 새 행동에 넘기지 않는다.
 	void CancelEnemyAttackCycle();
 	void PauseTargetAttack();
@@ -454,6 +454,8 @@ public:
 	int32 ResolveADSBlurStencil();
 
 protected:
+	float CoreChargeDurationSeconds = 0.0f;
+	float CoreMaxChargeHoldSeconds = 0.0f;
 	void UpdateLocalAmmoUI() const;
 
 	// Shooter 는 슈트를 얻기 전까지 MainWidget 이 꺼져 있다. 그 구간에 총을 주워도
@@ -490,4 +492,18 @@ protected:
 		const TSharedPtr<FOutlierStealthSession>& StealthSession);
 
 	ULocalPlayerUISubSystem* GetLocalUISubsystem() const; //Helper
+
+private:
+	friend class FOutlierWeaponChargeReleaseTest;
+	void ExpireAttackCharge(uint32 ChargeId);
+	bool CanOwnerChargeAttack() const;
+
+	TWeakObjectPtr<AController> AttackChargeController;
+	double AttackChargeReadyAt = 0.0;
+	double AttackChargeExpiresAt = 0.0;
+	FTimerHandle AttackChargeExpirationTimer;
+	uint32 NextAttackChargeId = 0;
+	uint32 ActiveAttackChargeId = 0;
+	uint32 RequestedAttackChargeId = 0;
+	uint32 LastFiredAttackChargeId = 0;
 };

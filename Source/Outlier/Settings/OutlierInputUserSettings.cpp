@@ -25,7 +25,24 @@ void UOutlierInputUserSettings::Serialize(FArchive& Ar)
 		ShooterSprintInputMode = NormalizeSprintInputMode(ShooterSprintInputMode, EOutlierSprintInputMode::Hold);
 		PartnerSprintInputMode = NormalizeSprintInputMode(PartnerSprintInputMode);
 		MouseSensitivity = FMath::Clamp(MouseSensitivity, MinMouseSensitivity, MaxMouseSensitivity);
+		PartnerFlightMode = GetPartnerFlightMode();
 	}
+}
+
+EOutlierPartnerFlightMode UOutlierInputUserSettings::GetPartnerFlightMode() const
+{
+	return PartnerFlightMode == EOutlierPartnerFlightMode::FreeMove
+		? EOutlierPartnerFlightMode::FreeMove : EOutlierPartnerFlightMode::AltitudeHold;
+}
+
+bool UOutlierInputUserSettings::SetPartnerFlightMode(EOutlierPartnerFlightMode Mode)
+{
+	if (Mode != EOutlierPartnerFlightMode::AltitudeHold && Mode != EOutlierPartnerFlightMode::FreeMove)
+	{
+		return false;
+	}
+	PartnerFlightMode = Mode;
+	return true;
 }
 
 void UOutlierInputUserSettings::SetMouseSensitivity(float Value)

@@ -5,6 +5,7 @@
 #include "VECDroneMovementComponent.generated.h"
 
 class AVECDrone;
+class AOutlierStunCueNotify;
 class USceneComponent;
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
@@ -17,6 +18,10 @@ public:
 
 	void ApplyDroneMoveSpeed(float NewMoveSpeed);
 	void ResetPoolMovementPresentation();
+	bool StartStunShake(AOutlierStunCueNotify* Cue, float PulsePeriod, const FVector& LocalDirection,
+		float TiltDegrees, float RecoverySpeed);
+	void StopStunShake(const AOutlierStunCueNotify* Cue);
+	void ClearStunShake();
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 protected:
@@ -28,6 +33,7 @@ protected:
 	virtual bool CanRunInputMovement() const override;
 	virtual bool ShouldUpdateMovementFeel() const override;
 	virtual bool ShouldApplyMeshPitchTilt() const override;
+	virtual FVector2D GetMeshImpactTilt() const override;
 	virtual EFlightInputMode GetFlightInputMode() const override;
 	virtual void OnAfterInputMovement(float DeltaTime) override;
 
@@ -35,11 +41,25 @@ protected:
 	float AIFacingPitchInterpSpeed = 8.0f;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FDroneStateLightTestAccess;
+#endif
+
 	AVECDrone* GetVECDroneOwner() const;
 	void UpdateAIFacingPitch(float DeltaTime);
 	bool IsAIAimPresentationActive() const;
 	void OnDiagnosticBonesFinalized();
 	void LogClientAimPresentation();
+	void UpdateStunShake(double Now);
+
+	TWeakObjectPtr<AOutlierStunCueNotify> StunShakeCue;
+	FVector2D StunShakePeakTilt = FVector2D::ZeroVector;
+	FVector2D StunShakeTilt = FVector2D::ZeroVector;
+	double StunShakeStartedAt = 0.0;
+	double StunShakeStoppedAt = 0.0;
+	float StunShakePeriod = 0.0f;
+	float StunShakeFrameRetention = 0.0f;
+	float StunShakeTiltLimit = 0.0f;
 
 	TWeakObjectPtr<USkeletalMeshComponent> DiagnosticMesh;
 	TWeakObjectPtr<class USkeletalMesh> DiagnosticMeshAsset;

@@ -127,6 +127,35 @@ bool FPairPositionMarkerLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The bound rear indicator is collapsed when cleared"),
 		Widget->RearIndicator->GetVisibility(), ESlateVisibility::Collapsed);
 
+	Widget->UpdateOffscreenArrow(FVector2D(1, 0));
+	TestEqual(TEXT("A legacy widget without an arrow needs no extra space"), Widget->GetOffscreenArrowInset(), 0.0);
+	Widget->OffscreenArrow = NewObject<UImage>(Widget);
+	FSlateBrush ArrowBrush;
+	ArrowBrush.SetImageSize(FVector2D(6, 8));
+	Widget->OffscreenArrow->SetBrush(ArrowBrush);
+	const double OrbitRadius = Widget->MarkerSize.Size() * 0.5 + 5.0 + 4.0;
+	TestEqual(TEXT("The inset includes the wider orbit and rotated arrow"), Widget->GetOffscreenArrowInset(),
+		OrbitRadius + 5.0 - 16.0);
+	Widget->UpdateOffscreenArrow(FVector2D(1, 0));
+	TestEqual(TEXT("The arrow moves right around the icon"), Widget->OffscreenArrow->GetRenderTransform().Translation,
+		FVector2D(OrbitRadius, 0));
+	TestEqual(TEXT("The left-facing source texture turns to face right"),
+		Widget->OffscreenArrow->GetRenderTransform().Angle, 180.0f);
+	TestEqual(TEXT("The arrow shows without taking input"), Widget->OffscreenArrow->GetVisibility(),
+		ESlateVisibility::HitTestInvisible);
+	Widget->UpdateOffscreenArrow(FVector2D(0, 1));
+	TestEqual(TEXT("The arrow moves down around the icon"), Widget->OffscreenArrow->GetRenderTransform().Translation,
+		FVector2D(0, OrbitRadius));
+	TestEqual(TEXT("The left-facing source texture turns to face down"),
+		Widget->OffscreenArrow->GetRenderTransform().Angle, -90.0f);
+	const FVector2D Diagonal = FVector2D(1, -1).GetSafeNormal();
+	Widget->UpdateOffscreenArrow(Diagonal);
+	TestTrue(TEXT("The diagonal arrow keeps the same orbit radius and stays beyond the icon corners"),
+		Widget->OffscreenArrow->GetRenderTransform().Translation.Equals(Diagonal * OrbitRadius));
+	Widget->UpdateOffscreenArrow(FVector2D::ZeroVector);
+	TestEqual(TEXT("The arrow hides when the target returns onscreen"), Widget->OffscreenArrow->GetVisibility(),
+		ESlateVisibility::Collapsed);
+
 	UOutlierArenaSubsystem* Arena = World->GetSubsystem<UOutlierArenaSubsystem>();
 	if (!TestNotNull(TEXT("Arena subsystem"), Arena))
 	{

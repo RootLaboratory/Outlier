@@ -15,6 +15,7 @@ class UInputMappingContext;
 struct FOutlierInputBindingTableRow;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnOutlierInputSettingsContextChanged, EOutlierPlayerRole);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnPartnerFlightModeChanged, EOutlierPartnerFlightMode);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnOutlierSprintInputModeChanged,
 	EOutlierPlayerRole, Role, EOutlierSprintInputMode, Mode);
@@ -120,6 +121,10 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Settings|Input")
 	FOnOutlierSprintInputModeChanged OnSprintInputModeChanged;
+
+	EOutlierPartnerFlightMode GetPartnerFlightMode() const;
+	bool SetPartnerFlightMode(EOutlierPartnerFlightMode Mode);
+	FOnPartnerFlightModeChanged OnPartnerFlightModeChanged;
 
 	UFUNCTION(BlueprintPure, Category = "Settings|Graphics")
 	EOutlierResolutionPreset GetResolutionPreset() const;

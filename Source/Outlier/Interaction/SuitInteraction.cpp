@@ -14,6 +14,7 @@
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterInventoryComponent.h"
 #include "TimerManager.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "Weapon/WeaponBase.h"
 #include "OutlierPlayerState.h"
@@ -107,10 +108,11 @@ bool ASuitInteraction::CanReserveFor(AShooterCharacter* ShooterCharacter) const
 		&& IsValid(ShooterCharacter) && IsValid(Partner) && !Partner->GetCurrentWeapon()
 		&& ShooterCharacter->GetInventoryComponent() && InteractableComponent
 		&& InteractableComponent->CanInteract(ShooterCharacter->GetOwnedGameplayTagsForQuery())
-		&& IsValid(StoredShooterRifle) && IsValid(StoredPartnerWeapon)
+		&& IsValid(StoredShooterRifle) && IsValid(StoredPartnerPistol) && IsValid(StoredPartnerLaser)
 		&& StoredShooterRifle->GetWeaponType() == EWeaponType::Rifle
 		&& StoredShooterRifle->CanBePickedUpBy(ShooterCharacter)
-		&& StoredShooterRifle->GetOwner() == this && StoredPartnerWeapon->GetOwner() == this;
+		&& StoredShooterRifle->GetOwner() == this && StoredPartnerPistol->GetOwner() == this
+		&& StoredPartnerLaser->GetOwner() == this;
 }
 
 bool ASuitInteraction::ReserveFor(AShooterCharacter* ShooterCharacter)
@@ -141,13 +143,13 @@ bool ASuitInteraction::CommitReservedSuit(AShooterCharacter* ShooterCharacter)
 {
 	// 암전 대기 사이 무기 소유권이나 상호작용 조건이 바뀔 수 있으므로 실제 외형 변경/지급 직전에 다시 확인한다.
 	if (!HasAuthority() || !IsValid(ShooterCharacter) || !IsReservedFor(ShooterCharacter)
-		|| !IsValid(StoredShooterRifle) || !IsValid(StoredPartnerWeapon)
+		|| !IsValid(StoredShooterRifle) || !IsValid(StoredPartnerPistol) || !IsValid(StoredPartnerLaser)
 		|| StoredShooterRifle->GetWeaponType() != EWeaponType::Rifle
 		|| !InteractableComponent
 		|| !InteractableComponent->CanInteract(ShooterCharacter->GetOwnedGameplayTagsForQuery())
 		|| (InteractableComponent->RequiresHoldInteract()
 			&& !InteractableComponent->CanCommitHoldInteraction(ShooterCharacter))
-		|| StoredShooterRifle->GetOwner() != this || StoredPartnerWeapon->GetOwner() != this
+		|| StoredShooterRifle->GetOwner() != this || StoredPartnerPistol->GetOwner() != this || StoredPartnerLaser->GetOwner() != this
 		|| !StoredShooterRifle->CanBePickedUpBy(ShooterCharacter) || !ApplySuit(ShooterCharacter))
 	{
 		return false;
@@ -164,12 +166,49 @@ bool ASuitInteraction::CommitReservedSuit(AShooterCharacter* ShooterCharacter)
 	return true;
 }
 
+#if WITH_EDITOR
+TSubclassOf<ARangedWeaponBase> ASuitInteraction::GetEditorPartnerWeaponClass() const
+{
+	if (PartnerPistolClass)
+	{
+		return PartnerPistolClass;
+	}
+	UClass* LegacyClass = PartnerWeaponClass.Get();
+	return LegacyClass && !LegacyClass->IsChildOf(ALaserWeapon::StaticClass())
+		? LegacyClass : nullptr;
+}
+
+TSubclassOf<ALaserWeapon> ASuitInteraction::GetEditorPartnerLaserClass() const
+{
+	if (PartnerLaserClass)
+	{
+		return PartnerLaserClass;
+	}
+	UClass* LegacyClass = PartnerWeaponClass.Get();
+	return LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass()) ? LegacyClass : nullptr;
+}
+#endif
+
 bool ASuitInteraction::SpawnStoredWeapons()
 {
+	// 이전 단일 무기 설정은 종류가 일치하는 슬롯에서만 사용한다.
+	UClass* LegacyClass = PartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PistolClass = PartnerPistolClass.Get();
+	UClass* LaserClass = PartnerLaserClass.Get();
+	if (!PistolClass)
+	{
+		PistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : nullptr;
+	}
+	if (!LaserClass)
+	{
+		LaserClass = bLegacyLaser ? LegacyClass : nullptr;
+	}
+
 	if (!ensureMsgf(SuitDisplayMesh && SuitDisplayMesh->GetStaticMesh(),
 			TEXT("SuitInteraction %s is missing its world display Suit mesh."), *GetName())
 		|| !ensureMsgf(ShooterRifleClass, TEXT("SuitInteraction %s is missing ShooterRifleClass."), *GetName())
-		|| !ensureMsgf(PartnerWeaponClass, TEXT("SuitInteraction %s is missing PartnerWeaponClass."), *GetName()))
+		|| !ensureMsgf(PistolClass && LaserClass, TEXT("SuitInteraction %s requires both Partner weapon classes."), *GetName()))
 	{
 		return false;
 	}
@@ -185,10 +224,14 @@ bool ASuitInteraction::SpawnStoredWeapons()
 	}
 
 	StoredShooterRifle = SpawnStoredWeapon(ShooterRifleClass.Get());
-	StoredPartnerWeapon = Cast<ARangedWeaponBase>(SpawnStoredWeapon(PartnerWeaponClass.Get()));
+	StoredPartnerPistol = Cast<ARangedWeaponBase>(SpawnStoredWeapon(PistolClass));
+	StoredPartnerLaser = Cast<ALaserWeapon>(SpawnStoredWeapon(LaserClass));
 
 	if (!ensureMsgf(StoredShooterRifle, TEXT("SuitInteraction %s failed to spawn the Shooter Rifle."), *GetName())
-		|| !ensureMsgf(StoredPartnerWeapon, TEXT("SuitInteraction %s failed to spawn the Partner weapon."), *GetName()))
+		|| !ensureMsgf(StoredPartnerPistol && StoredPartnerLaser
+			&& StoredPartnerPistol->GetFireMode() == EWeaponFireMode::SemiAuto
+			&& StoredPartnerLaser->GetFireMode() == EWeaponFireMode::Charge,
+			TEXT("SuitInteraction %s requires a Partner SemiAuto pistol and Charge laser."), *GetName()))
 	{
 		DestroyStoredWeapons();
 		return false;
@@ -246,8 +289,8 @@ bool ASuitInteraction::ApplySuit(AShooterCharacter* ShooterCharacter)
 	if (!ensureMsgf(PartnerCharacter, TEXT("SuitInteraction %s requires a paired Partner."), *GetName())
 		|| !ensureMsgf(InventoryComponent, TEXT("SuitInteraction %s requires Shooter InventoryComponent."), *GetName())
 		|| !ensureMsgf(StoredShooterRifle, TEXT("SuitInteraction %s has no stored Shooter Rifle."), *GetName())
-		|| !ensureMsgf(StoredPartnerWeapon, TEXT("SuitInteraction %s has no stored Partner weapon."), *GetName())
-		|| !ensureMsgf(!PartnerCharacter || !PartnerCharacter->GetCurrentWeapon(),
+		|| !ensureMsgf(StoredPartnerPistol && StoredPartnerLaser, TEXT("SuitInteraction %s requires both stored Partner weapons."), *GetName())
+		|| !ensureMsgf(!PartnerCharacter->GetCurrentWeapon() && !PartnerCharacter->GetLaserWeapon(),
 			TEXT("SuitInteraction %s requires Partner %s to be unarmed."),
 			*GetName(),
 			*GetNameSafe(PartnerCharacter)))
@@ -270,18 +313,20 @@ bool ASuitInteraction::ApplySuit(AShooterCharacter* ShooterCharacter)
 		return false;
 	}
 
-	StoredPartnerWeapon->SetActorHiddenInGame(false);
-	StoredPartnerWeapon->SetActorEnableCollision(true);
-	PartnerCharacter->EquipWeapon(StoredPartnerWeapon);
-	StoredPartnerWeapon->ShowEquippedPresentation();
+	StoredPartnerPistol->SetActorEnableCollision(true);
+	StoredPartnerLaser->SetActorEnableCollision(true);
+	if (!PartnerCharacter->EquipSuitWeapons(StoredPartnerPistol, StoredPartnerLaser))
+	{
+		return false;
+	}
 
 	if (!ensureMsgf(
 		ShooterCharacter->GetCurrentWeapon() == StoredShooterRifle,
 		TEXT("SuitInteraction %s did not commit Shooter CurrentWeapon."),
 		*GetName())
 		|| !ensureMsgf(
-			PartnerCharacter->GetCurrentWeapon() == StoredPartnerWeapon,
-			TEXT("SuitInteraction %s did not commit Partner CurrentWeapon."),
+			PartnerCharacter->GetCurrentWeapon() == StoredPartnerPistol && PartnerCharacter->GetLaserWeapon() == StoredPartnerLaser,
+			TEXT("SuitInteraction %s did not commit both Partner weapons."),
 			*GetName()))
 	{
 		return false;
@@ -297,7 +342,9 @@ bool ASuitInteraction::ApplySuit(AShooterCharacter* ShooterCharacter)
 		// 없으므로, 리로드 후 다시 만들 수 있도록 클래스를 Shooter PlayerState 에 남긴다.
 		// 이 액터는 소비 직후 스스로 Destroy 하므로 여기서 안 적으면 역산할 곳이 없다.
 		FOutlierLoadoutSnapshot Snapshot = PS->GetLoadoutSnapshot();
-		Snapshot.PartnerWeaponClass = StoredPartnerWeapon->GetClass();
+		Snapshot.PartnerPistolClass = StoredPartnerPistol->GetClass();
+		Snapshot.PartnerLaserClass = StoredPartnerLaser->GetClass();
+		Snapshot.PartnerWeaponClass = nullptr;
 		PS->SetLoadoutSnapshot(Snapshot);
 		PS->SetAcquiredSuit(true);
 	}
@@ -311,7 +358,8 @@ bool ASuitInteraction::ApplySuit(AShooterCharacter* ShooterCharacter)
 	}
 
 	StoredShooterRifle = nullptr;
-	StoredPartnerWeapon = nullptr;
+	StoredPartnerPistol = nullptr;
+	StoredPartnerLaser = nullptr;
 	return true;
 }
 
@@ -343,9 +391,14 @@ void ASuitInteraction::DestroyStoredWeapons()
 	}
 	StoredShooterRifle = nullptr;
 
-	if (IsValid(StoredPartnerWeapon))
+	if (IsValid(StoredPartnerPistol))
 	{
-		StoredPartnerWeapon->Destroy();
+		StoredPartnerPistol->Destroy();
 	}
-	StoredPartnerWeapon = nullptr;
+	if (IsValid(StoredPartnerLaser))
+	{
+		StoredPartnerLaser->Destroy();
+	}
+	StoredPartnerPistol = nullptr;
+	StoredPartnerLaser = nullptr;
 }

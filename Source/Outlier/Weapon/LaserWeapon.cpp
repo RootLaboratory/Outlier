@@ -1,5 +1,6 @@
 #include "Weapon/LaserWeapon.h"
 
+#include "Drone/Partner/PartnerCharacter.h"
 #include "Enemy/EnemyBase.h"
 #include "Enemy/AutoTurret.h"
 #include "Outlier.h"
@@ -16,34 +17,20 @@
 
 ALaserWeapon::ALaserWeapon()
 {
-	EnforceSingleShotConfiguration();
-}
-
-void ALaserWeapon::EnforceSingleShotConfiguration()
-{
-	FireType = EWeaponFireType::HitScan;
-	FireMode = EWeaponFireMode::SemiAuto;
-	bIsAutomatic = false;
+	// Core 행이 없는 네이티브 무기의 기본값이다. 장착 무기의 Core/Bloom 설정은 초기화에서 이 값을 대체한다.
+	FireMode = EWeaponFireMode::Charge;
 	bInfiniteAmmo = true;
 	BurstShotCount = 1;
-	ReuseCooldown = 0.0f;
-	PostBurstCooldownSeconds = 0.0f;
-	BloomCurrent = BloomMin = BloomMax = BloomPerShot = 0.0f;
-	RecoilMultiplier = 0.0f;
-	bIsReloading = false;
-}
-
-void ALaserWeapon::InitializeFromDataTables()
-{
-	Super::InitializeFromDataTables();
-	// 공용 총기 Row가 자동 발사/유한 탄약으로 설정되어 있어도 레이저 계약은 유지한다.
-	EnforceSingleShotConfiguration();
+	BloomMax = 0.0f;
+	BloomPerShot = 0.0f;
 }
 
 void ALaserWeapon::StartAttack()
 {
-	if (!HasAuthority()) return;
-	EnforceSingleShotConfiguration();
+	if (!HasAuthority())
+	{
+		return;
+	}
 	if (AAutoTurret::IsTurretDiagnosticsEnabled())
 	{
 		UE_LOG(LogOutlier, Display, TEXT("[TurretDiag][LaserWeapon] StartAttack Owner=%s Weapon=%s CanAttack=%d Equipped=%d Hidden=%d OwnerHidden=%d"),
@@ -54,8 +41,10 @@ void ALaserWeapon::StartAttack()
 
 void ALaserWeapon::PerformAttack()
 {
-	if (!HasAuthority()) return;
-	EnforceSingleShotConfiguration();
+	if (!HasAuthority())
+	{
+		return;
+	}
 	TGuardValue<bool> CompletingShot(bCompletingSingleShot, true);
 	Super::PerformAttack();
 }
@@ -64,7 +53,10 @@ void ALaserWeapon::StopAttack()
 {
 	Super::StopAttack();
 	// 단발 완료도 기반 클래스의 StopAttack을 거친다. 외부 취소만 연출을 종료한다.
-	if (!bCompletingSingleShot) EndLaserPresentation();
+	if (!bCompletingSingleShot || LaserPresentation.Phase != ELaserWeaponPresentationPhase::Firing)
+	{
+		EndLaserPresentation();
+	}
 }
 
 bool ALaserWeapon::CanPresentLaser() const
@@ -87,8 +79,26 @@ double ALaserWeapon::GetPresentationTime() const
 }
 
 bool ALaserWeapon::ResolveLaserMuzzle(FName PreferredSocket, USkeletalMeshComponent*& OutComponent,
-	FName& OutSocket, FTransform& OutTransform) const
+	FName& OutSocket, FTransform& OutTransform, bool bFirstPerson) const
 {
+	if (const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+	{
+		const ARangedWeaponBase* Pistol = Cast<ARangedWeaponBase>(Partner->GetCurrentWeapon());
+		if (!IsValid(Pistol) || !Pistol->IsEquipped() || Pistol->GetWeaponType() != EWeaponType::Pistol)
+		{
+			return false;
+		}
+		// 소유자 연출은 Pistol의 1인칭 총구, 관측자 연출과 서버 판정은 3인칭 총구를 쓴다.
+		OutComponent = bFirstPerson ? Pistol->GetFirstPersonWeaponMesh() : Pistol->GetThirdPersonWeaponMesh();
+		OutSocket = Pistol->GetMuzzleSocketName();
+		if (!IsValid(OutComponent) || !OutComponent->GetSkeletalMeshAsset() || !OutComponent->GetSocketByName(OutSocket))
+		{
+			return false;
+		}
+		OutTransform = OutComponent->GetSocketTransform(OutSocket, RTS_World);
+		return !OutTransform.ContainsNaN();
+	}
+
 	OutComponent = ThirdPersonWeaponMesh;
 	OutSocket = PreferredSocket;
 	if (const IWeaponMuzzleProvider* Provider = Cast<IWeaponMuzzleProvider>(WeaponOwner))
@@ -130,7 +140,16 @@ bool ALaserWeapon::ResolveShotTransform(FName FiredMuzzleSocketName, FTransform&
 	return bResolved;
 }
 
-void ALaserWeapon::BeginCharge(float ChargeDuration, float BeamDuration)
+uint32 ALaserWeapon::BeginConfiguredCharge()
+{
+	if (!bUseCoreChargeSettings)
+	{
+		return 0;
+	}
+	return BeginCharge(CoreChargeDurationSeconds, ConfiguredBeamDuration, CoreMaxChargeHoldSeconds);
+}
+
+uint32 ALaserWeapon::BeginCharge(float ChargeDuration, float BeamDuration, float MaxHoldDuration)
 {
 	if (!HasAuthority() || !CanPresentLaser())
 	{
@@ -139,11 +158,7 @@ void ALaserWeapon::BeginCharge(float ChargeDuration, float BeamDuration)
 			UE_LOG(LogOutlier, Warning, TEXT("[TurretDiag][LaserWeapon] ChargeRejected Owner=%s Weapon=%s Authority=%d Equipped=%d Hidden=%d OwnerHidden=%d"),
 				*GetNameSafe(WeaponOwner), *GetName(), HasAuthority(), bIsEquipped, IsHidden(), IsValid(WeaponOwner) && WeaponOwner->IsHidden());
 		}
-		return;
-	}
-	if (IWeaponMuzzleProvider* Provider = Cast<IWeaponMuzzleProvider>(WeaponOwner))
-	{
-		Provider->ResetWeaponMuzzleSequence();
+		return 0;
 	}
 	USkeletalMeshComponent* Component = nullptr;
 	FName Socket;
@@ -152,7 +167,16 @@ void ALaserWeapon::BeginCharge(float ChargeDuration, float BeamDuration)
 	{
 		UE_LOG(LogOutlier, Warning, TEXT("[TurretDiag][LaserWeapon] MissingSocket Owner=%s Weapon=%s Mesh=%s Socket=%s Feedback=%s"),
 			*GetNameSafe(WeaponOwner), *GetName(), *GetNameSafe(Component), *Socket.ToString(), *GetNameSafe(FeedbackDefinition));
-		return;
+		return 0;
+	}
+	const uint32 ChargeId = BeginAttackCharge(ChargeDuration, MaxHoldDuration);
+	if (ChargeId == 0)
+	{
+		return 0;
+	}
+	if (IWeaponMuzzleProvider* Provider = Cast<IWeaponMuzzleProvider>(WeaponOwner))
+	{
+		Provider->ResetWeaponMuzzleSequence();
 	}
 	ActiveBeamDuration = FMath::IsFinite(BeamDuration) ? FMath::Max(BeamDuration, 0.0f) : 0.0f;
 	++LaserPresentation.Revision;
@@ -174,6 +198,7 @@ void ALaserWeapon::BeginCharge(float ChargeDuration, float BeamDuration)
 	ApplyPresentation(LaserPresentation);
 	SetActorTickEnabled(true);
 	ForceNetUpdate();
+	return ChargeId;
 }
 
 void ALaserWeapon::EndLaserPresentation()
@@ -199,7 +224,10 @@ void ALaserWeapon::OnHitscanShotResolved(const FVector& ShotStart, const FVector
 	USkeletalMeshComponent* Component = nullptr;
 	FName Socket;
 	FTransform Muzzle;
-	if (!ResolveLaserMuzzle(FiredMuzzleSocketName, Component, Socket, Muzzle)) return;
+	if (!ResolveLaserMuzzle(FiredMuzzleSocketName, Component, Socket, Muzzle))
+	{
+		return;
+	}
 	++LaserPresentation.Revision;
 	LaserPresentation.Phase = ELaserWeaponPresentationPhase::Firing;
 	LaserPresentation.EndPoint = TraceEnd;
@@ -231,6 +259,28 @@ void ALaserWeapon::OnRep_LaserPresentation()
 	ApplyPresentation(LaserPresentation);
 }
 
+bool ALaserWeapon::IsShowingCharge() const
+{
+	return bHasLocalPresentation && LocalPresentation.Phase == ELaserWeaponPresentationPhase::Telegraph
+		&& CanPresentLaser();
+}
+
+float ALaserWeapon::GetChargePresentationProgress() const
+{
+	if (!IsShowingCharge())
+	{
+		return 0.0f;
+	}
+	if (LocalPresentation.Duration <= KINDA_SMALL_NUMBER)
+	{
+		return 1.0f;
+	}
+
+	// 서버가 보낸 시작 시각으로 진행률을 계산하고, Telegraph가 유지되는 동안 완충값을 유지한다.
+	const double Elapsed = GetPresentationTime() - LocalPresentation.ServerStartTime;
+	return static_cast<float>(FMath::Clamp(Elapsed / LocalPresentation.Duration, 0.0, 1.0));
+}
+
 void ALaserWeapon::ApplyPresentation(const FLaserWeaponPresentation& State)
 {
 	// RPC와 RepNotify의 도착 순서가 달라도 이전 단계로 돌아가거나 효과를 중복 생성하지 않는다.
@@ -245,6 +295,13 @@ void ALaserWeapon::ApplyPresentation(const FLaserWeaponPresentation& State)
 	if (bNewPhase) ClearLocalEffects();
 	LocalPresentation = State;
 	bHasLocalPresentation = true;
+	if (bNewPhase)
+	{
+		if (APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+		{
+			Partner->RefreshWeaponPresentation();
+		}
+	}
 	if (State.Phase != ELaserWeaponPresentationPhase::Idle)
 	{
 		SetActorTickEnabled(true);
@@ -304,8 +361,24 @@ void ALaserWeapon::UpdateLocalPresentation()
 		USkeletalMeshComponent* MuzzleComponent = nullptr;
 		FName Socket;
 		FTransform Muzzle;
-		if (!ResolveLaserMuzzle(LocalPresentation.MuzzleSocket, MuzzleComponent, Socket, Muzzle)) return;
+		const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner);
+		if (!ResolveLaserMuzzle(LocalPresentation.MuzzleSocket, MuzzleComponent, Socket, Muzzle,
+			Partner && Partner->IsLocallyControlled()))
+		{
+			if (Partner)
+			{
+				ClearLocalEffects();
+			}
+			return;
+		}
+		// 복제나 빙의 변경으로 표시할 총구가 바뀌면 새 총구에 차징 연출을 붙인다.
+		if (Partner && IsValid(ChargeComponent)
+			&& (ChargeComponent->GetAttachParent() != MuzzleComponent || ChargeComponent->GetAttachSocketName() != Socket))
+		{
+			ClearLocalEffects();
+		}
 		const UTrailEffectDefinition* Charge = Feedback->ChargeEffect;
+		bool bSpawnedChargeEffect = false;
 		if (!IsValid(ChargeComponent) && Charge)
 		{
 			if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Charge->FXAsset))
@@ -314,10 +387,18 @@ void ALaserWeapon::UpdateLocalPresentation()
 				ChargeComponent = UNiagaraFunctionLibrary::SpawnSystemAttached(System, MuzzleComponent,
 					Socket, Charge->RelativeLocation, Charge->RelativeRotation + Charge->RotationOffset,
 					Charge->Scale, EAttachLocation::KeepRelativeOffset, false, ENCPoolMethod::None, false, false);
-				if (ChargeComponent) ChargeComponent->Activate(true);
+				bSpawnedChargeEffect = IsValid(ChargeComponent);
 			}
 		}
-		if (ChargeComponent) ChargeComponent->SetVariableFloat(Feedback->ProgressParameterName, Progress);
+		if (IsValid(ChargeComponent))
+		{
+			ChargeComponent->SetVariableFloat(Feedback->ProgressParameterName, Progress);
+			// 첫 Niagara Tick부터 현재 충전율을 사용하도록 활성화 전에 전달한다.
+			if (bSpawnedChargeEffect)
+			{
+				ChargeComponent->Activate(true);
+			}
+		}
 	}
 	else
 	{
@@ -339,7 +420,10 @@ void ALaserWeapon::ClearLocalEffects()
 {
 	for (UNiagaraComponent* Component : { BeamComponent.Get(), ChargeComponent.Get(), ImpactComponent.Get() })
 	{
-		if (IsValid(Component)) Component->DestroyComponent();
+		if (IsValid(Component))
+		{
+			Component->DestroyComponent();
+		}
 	}
 	BeamComponent = nullptr;
 	ChargeComponent = nullptr;
@@ -351,8 +435,12 @@ void ALaserWeapon::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (HasAuthority() && LaserPresentation.Phase != ELaserWeaponPresentationPhase::Idle)
 	{
-		if (!CanPresentLaser() || (LaserPresentation.Phase == ELaserWeaponPresentationPhase::Firing
-			&& GetPresentationTime() - LaserPresentation.ServerStartTime >= LaserPresentation.Duration))
+		if (!CanPresentLaser())
+		{
+			StopAttack();
+		}
+		else if (LaserPresentation.Phase == ELaserWeaponPresentationPhase::Firing
+			&& GetPresentationTime() - LaserPresentation.ServerStartTime >= LaserPresentation.Duration)
 		{
 			EndLaserPresentation();
 		}

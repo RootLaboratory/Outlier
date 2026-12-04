@@ -22,6 +22,7 @@ class AFirstPersonPlayerController;
 class AFirstPersonCharacter;
 class AShooterCharacter;
 class APartnerCharacter;
+class ALaserWeapon;
 class ARangedWeaponBase;
 class AOutlierCheckpoint;
 class AOutlierPlayerState;
@@ -107,6 +108,13 @@ public:
 	TSubclassOf<AWeaponBase> RestorePistolClass;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Loadout|Restore")
+	TSubclassOf<ARangedWeaponBase> RestorePartnerPistolClass;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Loadout|Restore")
+	TSubclassOf<ALaserWeapon> RestorePartnerLaserClass;
+
+	// 이전 GameMode Blueprint의 단일 무기 설정과 호환한다.
+	UPROPERTY()
 	TSubclassOf<ARangedWeaponBase> RestorePartnerWeaponClass;
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
 	// 서버와 클라이언트가 같은 맵의 GameMode 설정으로 PIE 테스트 여부를 판단한다.
@@ -176,7 +184,8 @@ public:
 		AController* SecondController,
 		int32 PairId,
 		EOutlierPlayerRole FirstRole,
-		EOutlierPlayerRole SecondRole);
+		EOutlierPlayerRole SecondRole,
+		const FGuid& MatchId = FGuid());
 	void SetMatchSaveContext(const FOutlierMatchSaveContext& Context)
 	{
 		ActiveMatchSaveContext = Context;
@@ -534,7 +543,8 @@ private:
 	void ScheduleArenaWorkerGameplayStart();
 	bool HandleArenaWorkerGameplayStartTick(float DeltaTime);
 	void StartArenaWorkerGameplay();
-	void PossessMatchedPawn(APlayerController* PlayerController, APawn* Pawn, const FVector& SpawnLocation);
+	void PossessMatchedPawn(APlayerController* PlayerController, APawn* Pawn, const FVector& SpawnLocation,
+		const FGuid& MatchId);
 	void TryScheduleArenaWorkerAutoComplete();
 	void HandleArenaWorkerAutoComplete();
 	void RequestArenaWorkerExit();

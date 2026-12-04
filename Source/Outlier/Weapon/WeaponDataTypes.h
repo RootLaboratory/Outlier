@@ -9,15 +9,16 @@ UENUM(BlueprintType)
 enum class EWeaponFireMode : uint8
 {
 	SemiAuto,
-	FullAuto
+	FullAuto,
+	Charge
 };
 
 UENUM(BlueprintType)
 enum class EWeaponFireType : uint8
 {
-	HitScan,
-	Projectile,
-	Melee
+	HitScan = 0,
+	// 기존 에셋에 저장된 열거값을 유지한다.
+	Melee = 2
 };
 
 UENUM(BlueprintType)
@@ -33,7 +34,8 @@ enum class EWeaponMoveState : uint8
 {
 	StillOrCrouch,
 	Moving,
-	Air
+	Air,
+	Default
 };
 
 // 무기 타입 -> 슬롯은 1:1이라 슬롯 자체가 무기 정체성의 일부다.

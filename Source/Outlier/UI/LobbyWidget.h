@@ -15,6 +15,8 @@
  * 
  */
 
+class UImage;
+class UTextBlock;
 class UButton;
 class UTexture2D;
 
@@ -107,6 +109,8 @@ private:
 	void BindLobbyPlayerStateDelegates();
 	void UnbindLobbyPlayerStateDelegates();
 	AOutlierPlayerState* GetLocalOutlierPlayerState() const;
+	void CreateArenaStatusText();
+	void RefreshArenaStatus();
 	void RefreshRoleSelection();
 	void RefreshGuestWidgets();
 	void SetLocalGuestPreviewState(ELobbyGuestWidgetState NewState);
@@ -138,7 +142,12 @@ private:
 	bool bLocalPreviewEdited = false;
 	bool bLocalClearConfirmationPreview = false;
 
-	// 디자이너에서 지정한 역할 버튼 Style 원본. 포커스가 풀리면 이 Style로 되돌린다.
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ArenaStatusText;
+
+	EOutlierLobbyArenaStatus DisplayedArenaStatus = EOutlierLobbyArenaStatus::None;
+
+	// 디자이너에서 지정한 역할 이미지 원본. 포커스가 풀리면 이 브러시로 되돌린다.
 	UPROPERTY(Transient)
 	FButtonStyle DefaultShooterButtonStyle;
 

@@ -44,4 +44,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Input")
 	UInputAction* AccelerateAction;
 
+	/** Partner Laser charge input. */
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> LaserAttackAction;
+
 };

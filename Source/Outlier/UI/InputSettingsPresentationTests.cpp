@@ -109,19 +109,32 @@ struct FInputSettingsPresentationTestAccess
 		Page->InputBindingListHost = Page->WidgetTree->ConstructWidget<UCanvasPanel>();
 		// 아직 WBP에 행이 없어도 대체 UI를 자동 생성하지 않는다.
 		Page->SprintModeRow = nullptr;
-		Page->RefreshSprintInputModeRow();
-		Test.TestNull(TEXT("Missing module has no generated fallback"), Page->SprintModeRow.Get());
-		USprintInputModeWidget* Module = CreateWidget<USprintInputModeWidget>(World);
-		if (!Test.TestNotNull(TEXT("Sprint mode module"), Module)) return;
+		Page->FlightModeRow = nullptr;
+		Page->HandleInputSettingsContextChanged(ERole::Partner);
+		Page->RefreshDisplayedInputRows();
+		Test.TestNull(TEXT("Missing Sprint selector has no generated fallback"), Page->SprintModeRow.Get());
+		Test.TestNull(TEXT("Missing flight selector has no generated fallback"), Page->FlightModeRow.Get());
+		UClass* ModeClass = LoadClass<USprintInputModeWidget>(nullptr,
+			TEXT("/Game/Blueprints/Widget/Outlier/Setting/WBP_SprintSettingWidget.WBP_SprintSettingWidget_C"));
+		if (!Test.TestNotNull(TEXT("Actual Sprint selector class"), ModeClass))
+		{
+			return;
+		}
+		USprintInputModeWidget* Module = CreateWidget<USprintInputModeWidget>(World, ModeClass);
+		USprintInputModeWidget* Flight = CreateWidget<USprintInputModeWidget>(World, ModeClass);
+		if (!Test.TestNotNull(TEXT("Sprint mode module"), Module) || !Test.TestNotNull(TEXT("Flight mode module"), Flight))
+		{
+			return;
+		}
 		UVerticalBox* DesignerHost = Page->WidgetTree->ConstructWidget<UVerticalBox>();
 		DesignerHost->AddChildToVerticalBox(Module);
+		DesignerHost->AddChildToVerticalBox(Flight);
 		Page->SprintModeRow = Module;
-		Module->SprintModeLeftButton = Page->WidgetTree->ConstructWidget<UButton>();
-		Module->SprintModeRightButton = Page->WidgetTree->ConstructWidget<UButton>();
-		Module->SprintModeText = Page->WidgetTree->ConstructWidget<UTextBlock>();
-		Module->BindButtons();
+		Page->FlightModeRow = Flight;
+		Page->NativePreConstruct();
 		// IsVisible은 생성된 Slate 위젯을 조회한다. 디자이너 Host가 화면에 없는 테스트도 그 수명을 유지한다.
 		const TSharedRef<SWidget> ModuleSlate = Module->TakeWidget();
+		const TSharedRef<SWidget> FlightSlate = Flight->TakeWidget();
 		Test.TestTrue(TEXT("Module left button bound"), Module->SprintModeLeftButton->OnClicked.IsBound());
 		Test.TestTrue(TEXT("Module right button bound"), Module->SprintModeRightButton->OnClicked.IsBound());
 		UWidget* OriginalSprintRow = Page->SprintModeRow;
@@ -147,7 +160,9 @@ struct FInputSettingsPresentationTestAccess
 		{
 			Page->HandleInputSettingsContextChanged(Role);
 			Test.TestEqual(TEXT("Exactly two binding rows visible"), Page->DisplayedInputBindingRows.Num(), 2);
-			Test.TestEqual(TEXT("Only key bindings enter generated list"), Page->InputBindingListHost->GetChildrenCount(), 2);
+			Test.TestEqual(TEXT("The scroll list contains only key binding rows"), Page->InputBindingListHost->GetChildrenCount(), 2);
+			Test.TestEqual(TEXT("Flight selector is visible only for Partner"), FlightSlate->GetVisibility().IsVisible(), Role == ERole::Partner);
+			Test.TestTrue(TEXT("Flight selector remains in its designer host"), Flight->GetParent() == DesignerHost);
 			Test.TestEqual(TEXT("Designer mode row visible only after role selection"), ModuleSlate->GetVisibility().IsVisible(), Role != ERole::None);
 			Test.TestTrue(TEXT("Designer mode row retains its parent"), Page->SprintModeRow->GetParent() == DesignerHost);
 			Test.TestTrue(TEXT("All widget references reused"), Page->CachedInputBindingRows == OriginalRows);
@@ -172,7 +187,7 @@ struct FInputSettingsPresentationTestAccess
 		Test.TestFalse(TEXT("Cancelled key cannot commit"), Page->TryCommitInputRebind(EKeys::K));
 		Page->BoundSettingsSubsystem = Settings;
 		Page->DisplayedRole = Settings->GetInputSettingsRole();
-		Page->RefreshSprintInputModeRow();
+		Page->RefreshModeRows();
 		Page->PendingRebindInputBindingRow = OriginalRows[0];
 		Page->bWaitingForInputRebind = true;
 		Page->RebindContextRevision = Settings->GetInputSettingsContextRevision() - 1;
@@ -184,17 +199,18 @@ struct FInputSettingsPresentationTestAccess
 		Test.TestEqual(TEXT("Module context refresh cancels pending click"), Module->PressRevision, MAX_uint32);
 		Test.TestFalse(TEXT("Inactive module cannot change settings"), Module->CycleMode());
 		Page->BoundSettingsSubsystem = nullptr;
-		Page->RefreshSprintInputModeRow();
+		Page->RefreshModeRows();
 		Page->bInputPageActive = false;
 		// 기존 Canvas뿐 아니라 VerticalBox에서도 동일한 캐시를 옮겨 표시한다.
 		Page->InputBindingListHost->ClearChildren();
 		Page->InputBindingListHost = Page->WidgetTree->ConstructWidget<UVerticalBox>();
 		Page->HandleInputSettingsContextChanged(ERole::Partner);
-		Test.TestEqual(TEXT("VerticalBox displays two bindings"), Page->InputBindingListHost->GetChildrenCount(), 2);
+		Test.TestEqual(TEXT("VerticalBox only displays key bindings for Partner"), Page->InputBindingListHost->GetChildrenCount(), 2);
 		Page->HandleInputSettingsContextChanged(ERole::None);
-		Test.TestEqual(TEXT("VerticalBox removes mode before role selection"), Page->InputBindingListHost->GetChildrenCount(), 2);
+		Test.TestEqual(TEXT("VerticalBox only displays key bindings before role selection"), Page->InputBindingListHost->GetChildrenCount(), 2);
 		Test.TestTrue(TEXT("VerticalBox preserves cached definitions"), Page->CachedInputBindingRows == OriginalRows);
-		Test.TestTrue(TEXT("Host refresh preserves designer row layout"), Page->SprintModeRow->GetParent() == DesignerHost);
+		Test.TestTrue(TEXT("Host refresh preserves designer row layout"),
+			Page->SprintModeRow->GetParent() == DesignerHost && Flight->GetParent() == DesignerHost);
 		CheckModeIntegration(Test, Page, Settings);
 	}
 
@@ -216,15 +232,19 @@ struct FInputSettingsPresentationTestAccess
 		{
 			Settings->OnInputSettingsContextChanged.RemoveAll(Page);
 			Module->SetSettingsContext(nullptr, ERole::None, false);
+			if (Page->FlightModeRow)
+			{
+				Page->FlightModeRow->SetSettingsContext(nullptr, ERole::None, false);
+			}
 			Page->BoundSettingsSubsystem = nullptr;
 			Page->bInputPageActive = false;
 			Settings->InputUserSettings = PreviousSettings;
 		};
 		// 사용자 세이브 경로와 연결하지 않은 객체로 실제 버튼→설정 변경 경로만 실행한다.
-		// SaveSettings의 소유자 없음 경고는 세 번의 유효한 클릭만 발생해야 한다.
+		// 실제 선택값을 바꾼 Sprint 3회와 비행 방식 5회만 저장으로 이어진다.
 		Test.TestNull(TEXT("UI integration never attaches a user save owner"), UserSettings->GetLocalPlayer());
 		Test.AddExpectedMessagePlain(TEXT("Attempting to save Enhanced Input User settings without an owning local player!"),
-			ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 3);
+			ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 8);
 		const auto Click = [](UButton* Button)
 		{
 			Button->OnPressed.Broadcast();
@@ -245,6 +265,39 @@ struct FInputSettingsPresentationTestAccess
 		Click(Module->SprintModeLeftButton);
 		Test.TestEqual(TEXT("Left button changes only Partner preference"), Settings->GetSprintInputMode(ERole::Partner), EMode::Hold);
 		Test.TestEqual(TEXT("Partner click preserves Shooter Toggle"), Settings->GetSprintInputMode(ERole::Shooter), EMode::Toggle);
+		if (Test.TestNotNull(TEXT("Flight selector bound"), Page->FlightModeRow.Get()))
+		{
+			USprintInputModeWidget* FlightRow = Page->FlightModeRow;
+			const TSharedRef<SWidget> FlightSlate = FlightRow->TakeWidget();
+			Test.TestTrue(TEXT("Flight selector uses the same blueprint"), FlightRow->GetClass() == Module->GetClass());
+			if (const UTextBlock* Label = Cast<UTextBlock>(FlightRow->GetWidgetFromName(TEXT("DisplayLabel"))))
+			{
+				Test.TestEqual(TEXT("Flight selector replaces the Sprint label"), Label->GetText().ToString(), FString(TEXT("비행 방식")));
+			}
+			else
+			{
+				Test.AddError(TEXT("The flight selector is missing its display label"));
+			}
+			Test.TestEqual(TEXT("Flight selector shows altitude hold by default"), FlightRow->SprintModeText->GetText().ToString(), FString(TEXT("고도 유지")));
+			Test.TestFalse(TEXT("Stale flight selector click is rejected"),
+				FlightRow->CycleMode(Settings->GetInputSettingsContextRevision() - 1));
+			Click(FlightRow->SprintModeRightButton);
+			Test.TestEqual(TEXT("Right button shows free move"), FlightRow->SprintModeText->GetText().ToString(), FString(TEXT("자유이동")));
+			Page->RebuildKeyboardFocusTargets();
+			Page->CurrentFocusedIndex = Page->KeyboardFocusTargets.IndexOfByKey(FlightRow->GetKeyboardFocusTarget());
+			if (Test.TestTrue(TEXT("Flight selector participates in keyboard navigation"), Page->CurrentFocusedIndex != INDEX_NONE))
+			{
+				for (const ESettingPageInput Key : {ESettingPageInput::Left, ESettingPageInput::Right, ESettingPageInput::Confirm})
+				{
+					Test.TestTrue(TEXT("Keyboard selection toggles the focused flight selector"), Page->HandlePageInput(Key));
+				}
+			}
+			Test.TestEqual(TEXT("Keyboard selection restores altitude hold"), Settings->GetPartnerFlightMode(), EOutlierPartnerFlightMode::AltitudeHold);
+			Click(FlightRow->SprintModeLeftButton);
+			Test.TestEqual(TEXT("Flight mode change saves independently"), Settings->GetPartnerFlightMode(),
+				EOutlierPartnerFlightMode::FreeMove);
+			Test.TestEqual(TEXT("Flight mode change preserves sprint"), Settings->GetSprintInputMode(ERole::Partner), EMode::Hold);
+		}
 		// 페이지 재진입처럼 바인딩을 반복해도 한 클릭은 한 번만 처리한다.
 		Module->BindButtons();
 		Module->BindButtons();
@@ -271,6 +324,7 @@ struct FInputSettingsPresentationTestAccess
 			{
 				Test.TestEqual(TEXT("UI round trip keeps Shooter Toggle"), Loaded->GetSprintInputMode(ERole::Shooter), EMode::Toggle);
 				Test.TestEqual(TEXT("UI round trip keeps Partner Toggle"), Loaded->GetSprintInputMode(ERole::Partner), EMode::Toggle);
+				Test.TestEqual(TEXT("UI round trip keeps free move"), Loaded->GetPartnerFlightMode(), EOutlierPartnerFlightMode::FreeMove);
 			}
 		}
 		UOutlierInputUserSettings* OtherUser = NewObject<UOutlierInputUserSettings>();

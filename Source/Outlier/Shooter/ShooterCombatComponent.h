@@ -8,6 +8,7 @@
 #include "ShooterCombatComponent.generated.h"
 
 class UAnimMontage;
+class ARangedWeaponBase;
 
 UCLASS(ClassGroup=(Shooter), meta=(BlueprintSpawnableComponent))
 class OUTLIER_API UShooterCombatComponent : public UShooterCharacterComponentBase
@@ -55,15 +56,22 @@ protected:
 	TWeakObjectPtr<AWeaponBase> AutoReloadRecoveryWeapon;
 	uint32 AutoReloadRecoveryEquipGeneration = 0;
 	bool bAutoReloadRecoveryPending = false;
+	bool bAutoReloadRecoveryResumesFire = false;
 	uint8 AutoReloadInterruptionCount = 0;
 	bool bAutoReloadRecoveryBlocked = false;
 	bool bDeferredAutoReloadPresentation = false;
+	void StartAutoReload(bool bResumeHeldFire);
+	void QueueAutoReloadRecovery(bool bResumeHeldFire);
 	void TryRecoverAutoReload();
 	void ResetAutoReloadRecovery();
 	void BlockAutoReloadRecovery();
 	void ResumeAutoReloadPresentation();
 	TWeakObjectPtr<AWeaponBase> ActiveReloadWeapon;
 	uint32 ActiveReloadEquipGeneration = 0;
+	bool bResumeFireAfterReload = false;
+	bool bReloadFireReserved = false;
+	bool bReloadFireHeld = false;
+	uint32 LastReloadFireInputSequence = 0;
 	uint32 ReloadRequestSequence = 0;
 	uint32 ServerAutoReloadSequence = 0;
 	uint32 LastReceivedAutoReloadSequence = 0;
@@ -72,6 +80,8 @@ protected:
 	uint32 LastServerReloadRequest = 0;
 	uint32 LastServerReloadGeneration = 0;
 	uint32 ReloadActionSerial = 0;
+	bool IsActiveReloadFireTarget(const AShooterCharacter& Shooter, const ARangedWeaponBase* Weapon, uint32 EquipGeneration) const;
+	bool CanStartFireAfterReload(const AShooterCharacter& Shooter, const ARangedWeaponBase* Weapon, uint32 EquipGeneration) const;
 	void ClearReloadRequest();
 	void ExpireReloadPrediction();
 	void SendReloadFinished();
@@ -126,6 +136,9 @@ public:
 	virtual void TickComponent(float DeltaTime,ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	void TryReload();
 	void HandleServerReloadRequest(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration);
+	bool RouteReloadFireInput(uint32 InputSequence, EReloadFireInput Input);
+	void HandleReloadFireInput(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration,
+		uint32 InputSequence, EReloadFireInput Input);
 	void HandleReloadResult(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration, bool bAccepted, bool bFinished = false);
 	void PrepareForWeaponEquip();
 	void HandleAimPressed();

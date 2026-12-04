@@ -299,6 +299,30 @@ bool ULocalPlayerSettingsSubsystem::SetSprintInputMode(EOutlierPlayerRole Role, 
 	return true;
 }
 
+EOutlierPartnerFlightMode ULocalPlayerSettingsSubsystem::GetPartnerFlightMode() const
+{
+	return InputUserSettings ? InputUserSettings->GetPartnerFlightMode() : EOutlierPartnerFlightMode::AltitudeHold;
+}
+
+bool ULocalPlayerSettingsSubsystem::SetPartnerFlightMode(EOutlierPartnerFlightMode Mode)
+{
+	if (!InputUserSettings)
+	{
+		return false;
+	}
+	const EOutlierPartnerFlightMode Previous = InputUserSettings->GetPartnerFlightMode();
+	if (!InputUserSettings->SetPartnerFlightMode(Mode))
+	{
+		return false;
+	}
+	if (Previous != Mode)
+	{
+		InputUserSettings->SaveSettings();
+		OnPartnerFlightModeChanged.Broadcast(Mode);
+	}
+	return true;
+}
+
 EOutlierResolutionPreset ULocalPlayerSettingsSubsystem::GetResolutionPreset() const
 {
 	return CurrentResolutionPreset;

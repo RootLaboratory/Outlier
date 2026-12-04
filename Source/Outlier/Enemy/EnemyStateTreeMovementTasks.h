@@ -29,7 +29,8 @@ struct FEnemyFlyToLocationTaskInstanceData
 	UPROPERTY(EditAnywhere, Category = Context)
 	TObjectPtr<AEnemyBase> Enemy = nullptr;
 
-	UPROPERTY(EditAnywhere, Category = Input)
+	// 귀환과 사격 후 재배치는 Task 진입에서 목적지를 직접 결정한다.
+	UPROPERTY(EditAnywhere, Category = Input, meta = (Optional))
 	FVector Destination = FVector::ZeroVector;
 
 	// 귀환 분기는 외부 목적지 바인딩 대신 진입 시 원래 방의 안전한 목적지를 다시 구한다.
@@ -42,6 +43,15 @@ struct FEnemyFlyToLocationTaskInstanceData
 	// RuntimeStat.MoveSpeed를 기준으로 이 Task에서 사용할 이동 속도 비율이다.
 	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0.0"))
 	float SpeedMultiplier = 1.0f;
+
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bRecoveryReposition = false;
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (EditCondition = "bRecoveryReposition", ClampMin = "1.0", Units = "cm"))
+	float RecoveryRepositionDistance = 200.0f;
+	UPROPERTY(EditAnywhere, Category = Parameter, meta = (EditCondition = "bRecoveryReposition", ClampMin = "1.0", Units = "cm"))
+	float MinRecoveryRepositionDistance = 75.0f;
+	TWeakObjectPtr<AActor> RecoveryRepositionTarget;
+	bool bWaitingForRecoveryRepositionEnd = false;
 
 	UPROPERTY(EditAnywhere, Category = Parameter)
 	FFlightSpeedProfile SpeedProfile;
@@ -228,6 +238,10 @@ struct FEnemyStationaryFireTaskInstanceData
 	float MinDuration = 0.5f;
 	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0.01", Units = "s"))
 	float MaxDuration = 1.0f;
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bRepositionAfterBurst = false;
+	UPROPERTY(EditAnywhere, Category = Output)
+	bool bRecoveryRepositionRequested = false;
 	UPROPERTY(EditAnywhere, Category = Output)
 	float SelectedDuration = 0.0f;
 	UPROPERTY(Transient)

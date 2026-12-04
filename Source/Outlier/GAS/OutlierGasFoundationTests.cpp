@@ -41,6 +41,7 @@
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterHealthComponent.h"
 #include "Weapon/RangedWeaponBase.h"
+#include "Weapon/WeaponCoreRow.h"
 #include "UObject/UnrealType.h"
 
 namespace
@@ -109,22 +110,6 @@ namespace
 			? FindFProperty<FBoolProperty>(Object->GetClass(), PropertyName)
 			: nullptr;
 		return Property && Property->GetPropertyValue_InContainer(Object);
-	}
-
-	float ReadFloatProperty(const UObject* Object, FName PropertyName)
-	{
-		const FFloatProperty* Property = Object
-			? FindFProperty<FFloatProperty>(Object->GetClass(), PropertyName)
-			: nullptr;
-		return Property ? Property->GetPropertyValue_InContainer(Object) : 0.0f;
-	}
-
-	FName ReadNameProperty(const UObject* Object, FName PropertyName)
-	{
-		const FNameProperty* Property = Object
-			? FindFProperty<FNameProperty>(Object->GetClass(), PropertyName)
-			: nullptr;
-		return Property ? Property->GetPropertyValue_InContainer(Object) : NAME_None;
 	}
 
 	FActiveGameplayEffectHandle ApplyTaggedInfiniteEffect(
@@ -1353,15 +1338,21 @@ bool FOutlierGasWeaponReuseCooldownTest::RunTest(const FString& Parameters)
 	}
 	FirstWeapon->OnEquipped(Shooter);
 	SecondWeapon->OnEquipped(Shooter);
-	TestTrue(
-		TEXT("BP_Pistol caches its positive StunTime from the projectile DataTable"),
-		ReadFloatProperty(FirstWeapon, TEXT("ProjectileStunTime")) > 0.0f);
-	TestFalse(
-		TEXT("Partner default weapon resolves a projectile profile"),
-		ReadNameProperty(PartnerWeapon, TEXT("ProjectileProfileId")).IsNone());
-	TestTrue(
-		TEXT("Partner default weapon caches a positive StunTime from its configured projectile row"),
-		ReadFloatProperty(PartnerWeapon, TEXT("ProjectileStunTime")) > 0.0f);
+	for (const ARangedWeaponBase* Weapon : { FirstWeapon, PartnerWeapon })
+	{
+		const FWeaponCoreRow* Row = Weapon->WeaponCoreRow.GetRow<FWeaponCoreRow>(TEXT("WeaponCooldownContract"));
+		if (TestNotNull(TEXT("The saved weapon resolves its core row"), Row))
+		{
+			TestTrue(TEXT("The saved weapon initializes as hitscan"), Weapon->GetFireType() == EWeaponFireType::HitScan);
+			if (Weapon == FirstWeapon)
+			{
+				TestTrue(TEXT("The Shooter pistol has a positive stun duration"), Row->StunDurationSeconds > 0.0f);
+			}
+			TestEqual(TEXT("The weapon reads stun duration from core"), Weapon->StunDurationSeconds, Row->StunDurationSeconds);
+			TestEqual(TEXT("The weapon reads reuse cooldown from core"), Weapon->GetReuseCooldown(), Row->ReuseCooldownSeconds);
+		}
+	}
+
 	UOutlierAbilitySystemComponent* AbilitySystem = Shooter->GetOutlierAbilitySystemComponent();
 	TestNotNull(TEXT("Shooter ASC exists"), AbilitySystem);
 
@@ -1396,6 +1387,29 @@ bool FOutlierGasWeaponReuseCooldownTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The shared tag remains while another weapon effect exists"), AbilitySystem->HasMatchingGameplayTag(ReuseCooldownTag));
 	TestTrue(TEXT("Removing the second cooldown succeeds"), AbilitySystem->RemoveActiveEffectFromSelf(SecondCooldownHandle));
 	TestFalse(TEXT("The shared tag clears after the final weapon cooldown"), AbilitySystem->HasMatchingGameplayTag(ReuseCooldownTag));
+
+	SecondWeapon->ReuseCooldown = 0.1f;
+	SecondWeapon->AttackInterval = 1.0f;
+	SecondWeapon->LastAttackMuzzleShotCount = 2;
+	SecondWeapon->StartAttackCooldown();
+	TestFalse(TEXT("A reuse weapon does not start an RPM cooldown"), SecondWeapon->bAttackOnCooldown);
+	TestEqual(TEXT("Automatic fire uses reuse time without an RPM or muzzle-count multiplier"),
+		SecondWeapon->GetAutomaticFireInterval(), 0.1f);
+	SecondWeapon->StartReuseCooldown();
+	TestFalse(TEXT("A reuse weapon cannot fire during its GAS cooldown"), SecondWeapon->CanAttack());
+	for (int32 TickIndex = 0; TickIndex < 4; ++TickIndex)
+	{
+		World->Tick(LEVELTICK_All, 0.05f);
+		++GFrameCounter;
+	}
+	TestTrue(TEXT("The weapon can fire after reuse expires, before the longer RPM interval"), SecondWeapon->CanAttack());
+
+	SecondWeapon->ReuseCooldown = 0.0f;
+	SecondWeapon->StartAttackCooldown();
+	TestTrue(TEXT("A weapon without reuse still starts its RPM cooldown"), SecondWeapon->bAttackOnCooldown);
+	TestEqual(TEXT("Automatic fire without reuse still uses RPM and muzzle count"),
+		SecondWeapon->GetAutomaticFireInterval(), 2.0f);
+	SecondWeapon->StopAttack();
 
 	FirstWeapon->Destroy(true);
 	SecondWeapon->Destroy(true);
@@ -3004,7 +3018,7 @@ bool FOutlierGasShooterWeaponOverchargeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Weapon Overcharge grants its exact state"), Shooter->IsWeaponOvercharged());
 	TestFalse(TEXT("Activation cancels the in-progress reload"), Rifle->IsReloading());
 	TestEqual(TEXT("Activation immediately fills the magazine"), Rifle->GetCurrentAmmo(), Rifle->GetMagazineSize());
-	TestEqual(TEXT("Activation fills only the base Shield"), Shooter->GetCurShield(), 100.0f);
+	TestEqual(TEXT("Activation preserves the existing base Shield"), Shooter->GetCurShield(), 40.0f);
 	TestEqual(TEXT("Activation preserves Partner Shield"), Shooter->GetCurPartnerShield(), 5.0f);
 	TestFalse(TEXT("Reload input is ignored while overcharged"), Rifle->CanReload());
 	Rifle->ConsumeAmmo();
@@ -3026,8 +3040,8 @@ bool FOutlierGasShooterWeaponOverchargeTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Shield drain consumes Partner Shield first"), Shooter->GetCurPartnerShield(), 0.0f);
 	TestTrue(
-		TEXT("Shield drain continues into base Shield after Partner Shield"),
-		Shooter->GetCurShield() < 92.0f && Shooter->GetCurShield() > 88.0f);
+		TEXT("Shield drain continues from the pre-activation base Shield after Partner Shield"),
+		Shooter->GetCurShield() < 32.0f && Shooter->GetCurShield() > 28.0f);
 
 	ShooterASC->SetNumericAttributeBase(UOutlierShieldAttributeSet::GetShieldAttribute(), 0.25f);
 	ShooterASC->SetNumericAttributeBase(UOutlierShieldAttributeSet::GetPartnerShieldAttribute(), 0.25f);

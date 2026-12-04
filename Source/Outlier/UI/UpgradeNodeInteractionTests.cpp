@@ -754,7 +754,7 @@ bool FUpgradeFillIndependenceTest::RunTest(const FString& Parameters)
 	Access::Advance(First, 0.4f);
 	float Progress = -1.0f;
 	TestTrue(TEXT("Fill material exposes Progress"), FirstMID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Progress")), Progress));
-	TestEqual(TEXT("First node follows its hold"), Progress, 0.4f);
+	TestTrue(TEXT("First node fills from the configured visual start"), FMath::IsNearlyEqual(Progress, 0.52f));
 	SecondMID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Progress")), Progress);
 	TestEqual(TEXT("The other node stays empty"), Progress, 0.0f);
 	SharedMaterial->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Progress")), Progress);
@@ -769,8 +769,8 @@ bool FUpgradeFillIndependenceTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Base color follows the node"), Color, First->UnlockedColor);
 	TestTrue(TEXT("State material exposes ActivatedColor"), FirstMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("ActivatedColor")), Color));
 	TestEqual(TEXT("Activated color follows the node"), Color, First->ActivatedColor);
-	TestEqual(TEXT("The frame uses the same progress"), Access::MaterialProgress(Access::FrameMID(First)), 0.4f);
-	TestEqual(TEXT("The icon uses the same progress"), Access::MaterialProgress(Access::IconMID(First)), 0.4f);
+	TestTrue(TEXT("The frame uses the same progress"), FMath::IsNearlyEqual(Access::MaterialProgress(Access::FrameMID(First)), 0.52f));
+	TestTrue(TEXT("The icon uses the same progress"), FMath::IsNearlyEqual(Access::MaterialProgress(Access::IconMID(First)), 0.52f));
 	Access::IconMID(First)->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("NodeTexture")), Mask);
 	TestTrue(TEXT("The icon keeps its own image instead of the background mask"), Mask == First->NodeIconTextureOverride.Get());
 	Access::FrameMID(First)->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("NodeTexture")), Mask);
@@ -811,8 +811,12 @@ bool FUpgradeFillStateTest::RunTest(const FString& Parameters)
 	FillMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("ActivatedColor")), Color);
 	TestEqual(TEXT("Zero progress has no activated boundary pixel"), Color, Node->UnlockedColor);
 	Access::Begin(Node);
+	Access::Advance(Node, 0.0f);
+	TestEqual(TEXT("A new hold displays the default twenty percent"), Access::MaterialProgress(FillMID), 0.2f);
+	TestEqual(TEXT("The actual purchase hold still begins at zero"), Node->GetHoldProgress(), 0.0f);
 	Access::Advance(Node, 0.5f);
-	TestEqual(TEXT("Partial hold transitions the existing image"), Access::MaterialProgress(FillMID), 0.5f);
+	TestTrue(TEXT("Partial hold transitions the existing image"), FMath::IsNearlyEqual(Access::MaterialProgress(FillMID), 0.6f));
+	TestEqual(TEXT("The purchase timer stays at half"), Node->GetHoldProgress(), 0.5f);
 	Access::Leave(Node);
 	TestEqual(TEXT("Leaving immediately restores base progress"), Access::MaterialProgress(FillMID), 0.0f);
 	Access::Pending(Node, Owner, 1);
@@ -878,9 +882,10 @@ bool FUpgradeIconTextureFillTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("An icon without a background receives its own MID"), MID)) return false;
 	MID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("UseActivatedTexture")), Mode);
 	TestEqual(TEXT("Separate icon images enable texture blending"), Mode, 1.0f);
+	Node->HoldFillStartProgress = 0.4f;
 	Access::Begin(Node);
 	Access::Advance(Node, 0.5f);
-	TestEqual(TEXT("Icon texture blending follows hold progress"), Access::MaterialProgress(MID), 0.5f);
+	TestTrue(TEXT("Icon texture blending uses the node's configured start"), FMath::IsNearlyEqual(Access::MaterialProgress(MID), 0.7f));
 	Access::Release(Node);
 	TestEqual(TEXT("Cancellation restores the basic image"), Access::MaterialProgress(MID), 0.0f);
 	Node->SetNodeState(EOutlierUpgradeNodeState::Activated, true);

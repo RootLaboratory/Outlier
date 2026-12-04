@@ -2,6 +2,8 @@
 
 
 #include "FirstPersonPlayerController.h"
+#include "Misc/Parse.h"
+#include "Misc/CommandLine.h"
 #include "Logging/OutlierLog.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Cinematic/OutlierCinematicSubsystem.h"
@@ -2440,7 +2442,7 @@ void AFirstPersonPlayerController::PollElevatorArrivalReady(FGuid ExecutionId)
 		|| LocalElevatorFadePawn.Get() != GetPawn() || bLocalElevatorRevealing
 		|| bLocalElevatorArrivalReadySent)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ElevatorArrivalPollStopped] Player=%s Execution=%s ExecutionMatch=%d ShaftValid=%d PawnMatch=%d Revealing=%d ArrivalReadySent=%d"),
+		OUTLIER_LOG(Core, LogTemp, Log, TEXT("[ElevatorArrivalPollStopped] Player=%s Execution=%s ExecutionMatch=%d ShaftValid=%d PawnMatch=%d Revealing=%d ArrivalReadySent=%d"),
 			*GetName(), *ExecutionId.ToString(), LocalElevatorExecutionId == ExecutionId, IsValid(Shaft),
 			LocalElevatorFadePawn.Get() == GetPawn(), bLocalElevatorRevealing, bLocalElevatorArrivalReadySent);
 		GetWorldTimerManager().ClearTimer(ElevatorArrivalPollTimer);
@@ -2449,13 +2451,16 @@ void AFirstPersonPlayerController::PollElevatorArrivalReady(FGuid ExecutionId)
 	// 층 준비와 Pawn의 Teleport 복제는 별도로 도착한다. 둘 다 확인한 뒤에만 화면 복구를 예약한다.
 	if (!Shaft->AreArrivalVisualsReady(ExecutionId) || !Shaft->IsArrivalPawnReady(GetPawn()))
 	{
-		const FString Diagnostic = Shaft->DescribeArrivalReadiness(ExecutionId, GetPawn());
-		if (LastElevatorArrivalWaitDiagnostic != Diagnostic)
+		if (OUTLIER_LOG_ACTIVE(Core, LogTemp, Log))
 		{
-			LastElevatorArrivalWaitDiagnostic = Diagnostic;
-			UE_LOG(LogTemp, Warning, TEXT("[ElevatorArrivalWait] Player=%s Authority=%d Shaft=%s Execution=%s %s PawnLocation=%s"),
-				*GetName(), HasAuthority(), *GetNameSafe(Shaft), *ExecutionId.ToString(), *Diagnostic,
-				GetPawn() ? *GetPawn()->GetActorLocation().ToString() : TEXT("None"));
+			const FString Diagnostic = Shaft->DescribeArrivalReadiness(ExecutionId, GetPawn());
+			if (LastElevatorArrivalWaitDiagnostic != Diagnostic)
+			{
+				LastElevatorArrivalWaitDiagnostic = Diagnostic;
+				UE_LOG(LogTemp, Log, TEXT("[ElevatorArrivalWait] Player=%s Authority=%d Shaft=%s Execution=%s %s PawnLocation=%s"),
+					*GetName(), HasAuthority(), *GetNameSafe(Shaft), *ExecutionId.ToString(), *Diagnostic,
+					GetPawn() ? *GetPawn()->GetActorLocation().ToString() : TEXT("None"));
+			}
 		}
 		return;
 	}
@@ -3057,6 +3062,19 @@ void AFirstPersonPlayerController::InitializeOutlierPlayerState()
 void AFirstPersonPlayerController::ClientArenaLoad_Implementation(
 	FVector InSpawnLocation, uint32 ReconnectRequestId, uint32 GameplayGeneration)
 {
+	HandleClientArenaLoad(InSpawnLocation, ReconnectRequestId, GameplayGeneration, FGuid());
+}
+
+void AFirstPersonPlayerController::ClientAdmitListenArena_Implementation(
+	FVector InSpawnLocation, uint32 GameplayGeneration, const FGuid& MatchId, bool bUseStageBootstrap)
+{
+	HandleClientArenaLoad(InSpawnLocation, 0, GameplayGeneration, MatchId, bUseStageBootstrap);
+}
+
+void AFirstPersonPlayerController::HandleClientArenaLoad(
+	FVector InSpawnLocation, uint32 ReconnectRequestId, uint32 GameplayGeneration, const FGuid& MatchId,
+	bool bUseStageBootstrap)
+{
 	if (bClientGameplayReloadFailed || bClientArenaExitPrepared) return;
 	UOutlierArenaSubsystem* ArenaSubsystem = GetWorld()
 		? GetWorld()->GetSubsystem<UOutlierArenaSubsystem>() : nullptr;
@@ -3087,12 +3105,17 @@ void AFirstPersonPlayerController::ClientArenaLoad_Implementation(
 			FTickerDelegate::CreateUObject(this, &AFirstPersonPlayerController::TickClientGameplayReloadWatchdog), 0.25f);
 	}
 	bHasPendingArenaRequest = true;
+	bUseListenStageBootstrapForAck = bUseStageBootstrap;
 	ArenaSubsystem->OnArenaShown.RemoveAll(this);
-	ArenaSubsystem->OnArenaShown.AddUObject(this, &AFirstPersonPlayerController::HandleArenaShown);
-	ArenaSubsystem->EnsureArenaLoaded();
-	if (ArenaSubsystem->IsArenaContentReady())
+	ArenaSubsystem->EnsureArenaLoaded(MatchId, bUseStageBootstrap);
+	if (bUseStageBootstrap || ArenaSubsystem->IsArenaContentReady())
 	{
+		// 신규 Listen 입장은 기존 안정 프레임 검사에서 Stage 1·2의 실제 표시를 기다린다.
 		HandleArenaShown();
+	}
+	else
+	{
+		ArenaSubsystem->OnArenaShown.AddUObject(this, &AFirstPersonPlayerController::HandleArenaShown);
 	}
 }
 
@@ -3485,7 +3508,7 @@ void AFirstPersonPlayerController::UpdateClientArenaPlacement(bool bFromWatchdog
 	}
 	if (!bReady && ClientArenaPlacementPendingReason != PendingTarget)
 	{
-		UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Client] Waiting Gen=%u Target=%s"),
+		OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Client] Waiting Gen=%u Target=%s"),
 			PendingGameplayGeneration, *PendingTarget);
 		ClientArenaPlacementPendingReason = MoveTemp(PendingTarget);
 	}
@@ -3701,9 +3724,9 @@ bool AFirstPersonPlayerController::TickClientArenaContentReady(float DeltaTime)
 	constexpr double WatchdogTimeoutSeconds = 10.0;
 	UOutlierArenaSubsystem* ArenaSubsystem = GetWorld()
 		? GetWorld()->GetSubsystem<UOutlierArenaSubsystem>() : nullptr;
-	const bool bReady = bWaitingForArenaStart && IsLocalController()
-		&& bHasPendingArenaRequest && ArenaSubsystem
-		&& ArenaSubsystem->IsArenaContentReady();
+	const bool bContentReady = ArenaSubsystem && (bUseListenStageBootstrapForAck
+		? ArenaSubsystem->IsArenaStartContentReady() : ArenaSubsystem->IsArenaContentReady());
+	const bool bReady = bWaitingForArenaStart && IsLocalController() && bHasPendingArenaRequest && bContentReady;
 	if (!bReady)
 	{
 		ClientArenaReadyStableFrames = 0;
@@ -3714,7 +3737,7 @@ bool AFirstPersonPlayerController::TickClientArenaContentReady(float DeltaTime)
 			UE_LOG(LogTemp, Error,
 				TEXT("[ArenaLevels] Client content wait stalled Generation=%u ContentReady=%d Phase=%d"),
 				PendingGameplayGeneration,
-				ArenaSubsystem && ArenaSubsystem->IsArenaContentReady() ? 1 : 0,
+				bContentReady ? 1 : 0,
 				ArenaSubsystem ? static_cast<int32>(ArenaSubsystem->GetGameplayReloadPhase()) : -1);
 			if (PendingGameplayGeneration == 0 && ArenaSubsystem)
 			{
@@ -3729,6 +3752,7 @@ bool AFirstPersonPlayerController::TickClientArenaContentReady(float DeltaTime)
 	}
 	bWaitingForArenaStart = false;
 	bHasPendingArenaRequest = false;
+	bUseListenStageBootstrapForAck = false;
 	bClientArenaReadyReported = true;
 	ClientArenaReadyStableFrames = 0;
 	ClientArenaWaitSeconds = 0.0;
@@ -3742,6 +3766,13 @@ bool AFirstPersonPlayerController::TickClientArenaContentReady(float DeltaTime)
 				? (FPlatformTime::Seconds() - ClientGameplayReloadStartedAt) * 1000.0 : -1.0,
 			RequiredStableFrames);
 	}
+#if !UE_BUILD_SHIPPING
+	if (PendingGameplayGeneration == 0 && PendingArenaReconnectRequestId == 0
+		&& FParse::Param(FCommandLine::Get(), TEXT("OutlierArenaEntryTiming")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[ArenaEntryTiming] ReadyACK Seconds=%.6f"), FPlatformTime::Seconds());
+	}
+#endif
 	ServerNotifyArenaReady(PendingGameplayGeneration, PendingArenaReconnectRequestId);
 	UpdateClientArenaPlacement();
 	return false;
@@ -3758,6 +3789,7 @@ void AFirstPersonPlayerController::ClearClientArenaContentWait()
 	ClientArenaWaitSeconds = 0.0;
 	bWaitingForArenaStart = false;
 	bHasPendingArenaRequest = false;
+	bUseListenStageBootstrapForAck = false;
 }
 
 bool AFirstPersonPlayerController::TickClientGameplayReloadWatchdog(float DeltaTime)

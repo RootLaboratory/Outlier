@@ -20,6 +20,7 @@ void UEnemyPoolSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		Collection.InitializeDependency<UOutlierArenaSubsystem>())
 	{
 		ArenaSubsystem->OnArenaShown.AddUObject(this, &UEnemyPoolSubsystem::HandleArenaReady);
+		ArenaSubsystem->OnListenInitialContentReady.AddUObject(this, &UEnemyPoolSubsystem::HandleArenaReady);
 		ArenaSubsystem->OnArenaGameplayReady.AddUObject(
 			this,
 			&UEnemyPoolSubsystem::HandleArenaGameplayReady);
@@ -37,6 +38,7 @@ void UEnemyPoolSubsystem::Deinitialize()
 		if (UOutlierArenaSubsystem* ArenaSubsystem = World->GetSubsystem<UOutlierArenaSubsystem>())
 		{
 			ArenaSubsystem->OnArenaShown.RemoveAll(this);
+			ArenaSubsystem->OnListenInitialContentReady.RemoveAll(this);
 			ArenaSubsystem->OnArenaGameplayReady.RemoveAll(this);
 			ArenaSubsystem->OnArenaGameplayReloadStarted.RemoveAll(this);
 			ArenaSubsystem->OnArenaReleased.RemoveAll(this);

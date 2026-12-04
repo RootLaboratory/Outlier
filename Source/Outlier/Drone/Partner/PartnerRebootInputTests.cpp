@@ -5,6 +5,7 @@
 #include "Drone/Partner/PartnerPlayerController.h"
 #include "Drone/Partner/PartnerSurvivalDataRow.h"
 #include "Drone/Partner/PartnerVitalityComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
@@ -19,6 +20,7 @@
 #include "Settings/LocalPlayerSettingsSubsystem.h"
 #include "TimerManager.h"
 #include "Tutorial/Actors/Tuto_Pistol.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartnerRebootInputTest,
@@ -130,14 +132,19 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 
 	Partner->AccelerateInputMode = EOutlierSprintInputMode::Hold;
 	Partner->ResetAccelerateInput();
+	Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::FreeMove);
 	PressBoost();
 	EnterReboot();
+	TestEqual(TEXT("Reboot resets the active flight mode"), Partner->MoveMode, EPartnerMoveMode::Normal);
 	CompleteReboot();
+	TestEqual(TEXT("Reboot restores the stored free move preference"), Partner->MoveMode, EPartnerMoveMode::FreeMove);
 	TestTrue(TEXT("A held boost resumes without another Press"), Partner->bIsAccelerate != 0);
 	ReleaseBoost();
 	PressBoost();
 	EnterReboot();
+	Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::AltitudeHold);
 	Tick(0.35f);
+	TestEqual(TEXT("Natural reboot expiry restores the latest flight preference"), Partner->MoveMode, EPartnerMoveMode::Normal);
 	TestFalse(TEXT("Natural effect expiration completes reboot"), Vitality->IsRebooting());
 	TestTrue(TEXT("Natural reboot completion also resumes held boost"), Partner->bIsAccelerate != 0);
 	ReleaseBoost();
@@ -200,14 +207,24 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	Combat->ReloadDurationSeconds = 0.5f;
 	Combat->StartAutoReload();
 	TestTrue(TEXT("Empty magazine starts a reload before reboot"), Weapon->IsReloading());
+	TestTrue(TEXT("Pistol crosshair shows the active reload"), Partner->GetPartnerCrosshairState().bPistolReloading);
+	Tick(0.2f);
+	const float ReloadProgress = Partner->GetPartnerCrosshairState().PistolReloadProgress;
+	TestTrue(TEXT("The crosshair advances before the magazine is filled"), ReloadProgress > 0.0f && ReloadProgress < 1.0f);
 	EnterReboot();
 	TestFalse(TEXT("Reboot clears the interrupted reload lock"), Weapon->IsReloading());
+	const FPartnerCrosshairState CancelledReloadState = Partner->GetPartnerCrosshairState();
+	TestFalse(TEXT("Reboot clears the crosshair reload mode"), CancelledReloadState.bPistolReloading);
+	TestEqual(TEXT("Reboot resets the crosshair reload progress"), CancelledReloadState.PistolReloadProgress, 0.0f);
 	CompleteReboot();
 	TestEqual(TEXT("Reboot immediately fills an empty magazine"), Weapon->GetCurrentAmmo(), 5);
 	TestFalse(TEXT("Reboot completion leaves no reload timer"), World->GetTimerManager().IsTimerActive(Combat->ReloadTimerHandle));
 	Weapon->CurrentAmmo = 3;
 	Tick(0.6f);
 	TestEqual(TEXT("Cancelled old reload cannot refill after reboot completion"), Weapon->GetCurrentAmmo(), 3);
+	const FPartnerCrosshairState AmmoState = Partner->GetPartnerCrosshairState();
+	TestEqual(TEXT("Crosshair receives the equipped pistol magazine size"), AmmoState.MaxAmmo, 5);
+	TestEqual(TEXT("Crosshair receives the current pistol ammo"), AmmoState.CurrentAmmo, 3);
 
 	// 시작 전 홀드와 재부팅 도중의 최신 해제를 분리해서 확인한다.
 	EnterReboot();
@@ -240,7 +257,7 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	Combat->TryStartAttack();
 	const uint32 OldAttackEpoch = Partner->GetActionInputEpoch();
 	Controller->FlushPressedKeys();
-	Combat->ServerSetAttackHeld_Implementation(true, 100, OldAttackEpoch);
+	Combat->ServerSetAttackHeld_Implementation(true, 100, OldAttackEpoch, false, nullptr);
 	CompleteReboot();
 	TestFalse(TEXT("Focus Flush and an old-session ON cannot retain attack input"), Combat->IsAttackInputHeld());
 	TestEqual(TEXT("Focus loss prevents an old held attack from resuming"), Weapon->GetCurrentAmmo(), 5);
@@ -248,9 +265,9 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Synthetic attack Started after Flush cannot rearm attack"), Combat->IsAttackInputHeld());
 	// 동일 세대 안에서도 최신 OFF보다 오래된 ON은 다시 행동을 시작할 수 없다.
 	const uint32 AttackEpoch = Partner->GetActionInputEpoch();
-	Combat->ServerSetAttackHeld_Implementation(false, 101, AttackEpoch);
+	Combat->ServerSetAttackHeld_Implementation(false, 101, AttackEpoch, false, nullptr);
 	Combat->ResetAttackInput();
-	Combat->ServerSetAttackHeld_Implementation(true, 100, AttackEpoch);
+	Combat->ServerSetAttackHeld_Implementation(true, 100, AttackEpoch, false, nullptr);
 	TestFalse(TEXT("An older ON cannot override a newer OFF in the same session"), Combat->IsAttackInputHeld());
 	Partner->ResetAccelerateInput();
 
@@ -294,6 +311,56 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Explicit Ability/BP attack remains usable without a physical key Press"),
 		Weapon->GetCurrentAmmo(), AmmoBeforeExplicitRequest - 1);
 	Partner->StopWeaponAttack();
+
+	// 실제 레이저 에셋을 장착하고, 차징이 취소되어도 차단된 권총 입력이 살아나지 않는지 확인한다.
+	UClass* LaserClass = LoadClass<ALaserWeapon>(nullptr,
+		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerLaser.BP_PartnerLaser_C"));
+	if (!TestNotNull(TEXT("Partner Laser Blueprint resolves"), LaserClass))
+	{
+		return false;
+	}
+	ALaserWeapon* Laser = World->SpawnActor<ALaserWeapon>(LaserClass);
+	if (!TestNotNull(TEXT("Partner Laser spawns"), Laser))
+	{
+		return false;
+	}
+	static_cast<ARangedWeaponBase*>(Laser)->InitializeFromDataTables();
+	Partner->SetLaserWeapon(Laser);
+	TestTrue(TEXT("Crosshair sees the equipped laser"), Partner->GetPartnerCrosshairState().bHasLaser);
+	TestNull(TEXT("Partner Laser has no first-person mesh asset"), Laser->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
+	TestNull(TEXT("Partner Laser has no third-person mesh asset"), Laser->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset());
+	TestNull(TEXT("Partner Laser has no shadow mesh asset"), Laser->GetShadowWeaponMesh()->GetSkeletalMeshAsset());
+	AddExpectedError(TEXT("[TurretDiag][LaserWeapon] MissingSocket"), EAutomationExpectedErrorFlags::Contains, 1, false);
+	TestEqual(TEXT("Laser cannot charge without the equipped Pistol's third-person socket"), Laser->BeginConfiguredCharge(), 0u);
+
+	UClass* PistolClass = LoadClass<ARangedWeaponBase>(nullptr,
+		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerGun.BP_PartnerGun_C"));
+	if (!TestNotNull(TEXT("Partner Pistol Blueprint resolves"), PistolClass))
+	{
+		return false;
+	}
+	const ARangedWeaponBase* PistolDefaults = PistolClass->GetDefaultObject<ARangedWeaponBase>();
+	// 앞선 재부팅 검증에는 에셋이 필요 없지만, 공유 총구 검증에는 실제 Pistol 메시가 필요하다.
+	Weapon->GetFirstPersonWeaponMesh()->SetSkeletalMeshAsset(PistolDefaults->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
+	Weapon->GetThirdPersonWeaponMesh()->SetSkeletalMeshAsset(PistolDefaults->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset());
+	Combat->TryStartLaserCharge();
+	TestTrue(TEXT("Right press starts the equipped laser charge"), Combat->IsLaserCharging());
+	TestFalse(TEXT("Pistol first-person mesh remains visible during laser charge"), Weapon->GetFirstPersonWeaponMesh()->bHiddenInGame);
+	TestFalse(TEXT("Pistol third-person mesh remains visible during laser charge"), Weapon->GetThirdPersonWeaponMesh()->bHiddenInGame);
+	const int32 AmmoBeforeBlockedPress = Weapon->GetCurrentAmmo();
+	Partner->StartWeaponAttack();
+	TestFalse(TEXT("Left press during charge is discarded"), Combat->IsAttackInputHeld());
+	Combat->TryStopLaserCharge();
+	TestFalse(TEXT("Early right release cancels the charge"), Combat->IsLaserCharging());
+	TestEqual(TEXT("Early right release resets the crosshair"), Partner->GetPartnerCrosshairState().ChargeProgress, 0.0f);
+	Tick(0.3f);
+	TestEqual(TEXT("A blocked left press is never replayed"), Weapon->GetCurrentAmmo(), AmmoBeforeBlockedPress);
+	Partner->StopWeaponAttack();
+	Combat->TryStartLaserCharge();
+	TestTrue(TEXT("Early release does not consume laser reuse cooldown"), Combat->IsLaserCharging());
+	Partner->EquipWeapon(nullptr);
+	TestFalse(TEXT("Unequipping the Pistol cancels laser charge"), Combat->IsLaserCharging());
+	TestFalse(TEXT("Unequipping the Pistol clears laser charge presentation"), Laser->IsShowingCharge());
 	return true;
 }
 

@@ -4,11 +4,13 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "TimerManager.h"
 #include "OutlierMatchRequest.h"
 #include "OutlierArenaProcessTypes.h"
 #include "OutlierMatchmakingSubsystem.generated.h"
 
 class AController;
+class UOutlierArenaSubsystem;
 
 UENUM(BlueprintType)
 enum class EOutlierMatchmakingMode : uint8
@@ -50,7 +52,8 @@ public:
 		AController* SecondController,
 		EOutlierPlayerRole FirstRole,
 		EOutlierPlayerRole SecondRole,
-		FOutlierMatchAssignment& OutAssignment) const;
+		FOutlierMatchAssignment& OutAssignment,
+		const FGuid& MatchId = FGuid()) const;
 
 	bool TryGetMatchAssignment(
 		const FGuid& MatchId,
@@ -61,6 +64,7 @@ private:
 	friend class FOutlierPartyContractTest;
 	friend class FOutlierPartyLifecycleContractTest;
 	friend class FOutlierPartyJoinIntegrationTest;
+	friend class FOutlierListenArenaAdmissionTest;
 
 	void TryCreateMatch();
 	void TryCreatePairThenRolePickMatch();
@@ -69,12 +73,18 @@ private:
 		const FOutlierMatchRequest& First,
 		const FOutlierMatchRequest& Second,
 		EOutlierPendingMatchSource Source);
+	void NotifyListenGuestArenaPreload(const FOutlierPendingRolePickMatch& Match, bool bStart) const;
 	FString GenerateUniquePartyCode() const;
 	void NotifyPartyResult(
 		AController* Controller,
 		EOutlierPartyRequestResult Result,
 		const FString& PartyCode = FString()) const;
 	void HandleArenaSlotReady();
+	void BindListenArena(UOutlierArenaSubsystem* ArenaSubsystem);
+	void HandleListenArenaShown();
+	void DispatchWaitingListenMatches();
+	void HandleListenArenaLoadFailed();
+	void SetListenArenaStatus(FOutlierPendingRolePickMatch& Match, EOutlierLobbyArenaStatus Status);
 	void TryDispatchReadyPendingMatches();
 	bool TryCreatePendingRolePickMatch(int32 MatchIndex);
 
@@ -83,7 +93,8 @@ private:
 		AController* SecondController,
 		EOutlierPlayerRole FirstRole,
 		EOutlierPlayerRole SecondRole,
-		AController* PartyLeader = nullptr
+		AController* PartyLeader = nullptr,
+		const FGuid& MatchId = FGuid()
 	);
 
 	UPROPERTY()
@@ -112,6 +123,8 @@ private:
 	EOutlierMatchmakingMode MatchmakingMode = EOutlierMatchmakingMode::PairThenRolePick;
 	TMap<TWeakObjectPtr<AController>, double> LastPartyJoinAttemptTimes;
 	TMap<TWeakObjectPtr<AController>, FOutlierMatchSaveContext> PendingSaveSelections;
+	TWeakObjectPtr<UOutlierArenaSubsystem> ListenArena;
+	FTimerHandle ListenAdmissionTimerHandle;
 
 	int32 NextPendingMatchId = 1;
 	int32 NextPairId = 1;

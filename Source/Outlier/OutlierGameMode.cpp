@@ -11,6 +11,7 @@
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterInventoryComponent.h"
 #include "Weapon/WeaponBase.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "OutlierPlayerState.h"
 #include "Save/OutlierCheckpoint.h"
@@ -1486,7 +1487,9 @@ bool AOutlierGameMode::IsPairGameplayReady() const
 {
 	const UOutlierArenaSubsystem* Arena = GetWorld()
 		? GetWorld()->GetSubsystem<UOutlierArenaSubsystem>() : nullptr;
-	if (!HasAuthority() || !Arena || !Arena->IsGameplayLevelsReady()
+	const bool bGameplayReady = Arena && (Arena->UsesListenStageBootstrap()
+		? Arena->IsArenaStartContentReady() : Arena->IsGameplayLevelsReady());
+	if (!HasAuthority() || !bGameplayReady
 		|| ActiveMatchPairId == INDEX_NONE || bPendingInitialSaveRestore || bArenaReloadInProgress
 		|| bPendingInitialIntro
 		|| bListenGuestDisconnected || bListenHostReturnRequested || bArenaWorkerMatchCompleting
@@ -2549,6 +2552,21 @@ bool AOutlierGameMode::RequestPresetRespawn(AController* Requester, FName StageI
 		return false;
 	}
 
+	if (UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
+		Arena && Arena->UsesListenStageBootstrap() && !Arena->IsGameplayLevelsReady())
+	{
+		if (StageId == OutlierPresetStageIds::Level3)
+		{
+			Arena->PrioritizeListenStage(3);
+		}
+		else if (StageId == OutlierPresetStageIds::Level4)
+		{
+			Arena->PrioritizeListenStage(4);
+		}
+		// 아직 등록되지 않은 목적지에서 기본 스폰으로 떨어지지 않도록 리로드 사전 검증을 기다린다.
+		return false;
+	}
+
 	const int32 PairId = TriggeringPS->GetPairId();
 	AOutlierPlayerState* ShooterPS = TriggeringPS->IsShooterPlayer()
 		? TriggeringPS
@@ -2577,7 +2595,8 @@ bool AOutlierGameMode::RequestPresetRespawn(AController* Requester, FName StageI
 		MoveTemp(BeforeReload), {}, StageId);
 }
 
-void AOutlierGameMode::StartMatchedPair(AController* FirstController, AController* SecondController, int32 PairId, EOutlierPlayerRole FirstRole, EOutlierPlayerRole SecondRole)
+void AOutlierGameMode::StartMatchedPair(AController* FirstController, AController* SecondController,
+	int32 PairId, EOutlierPlayerRole FirstRole, EOutlierPlayerRole SecondRole, const FGuid& MatchId)
 {
 	if (!FirstController || !SecondController)
 	{
@@ -2962,8 +2981,8 @@ void AOutlierGameMode::StartMatchedPair(AController* FirstController, AControlle
 			}
 		}
 	}
-	PossessMatchedPawn(NewShooterPC, Shooter, ShooterSpawn.GetLocation());
-	PossessMatchedPawn(NewPartnerPC, Partner, PartnerSpawn.GetLocation());
+	PossessMatchedPawn(NewShooterPC, Shooter, ShooterSpawn.GetLocation(), MatchId);
+	PossessMatchedPawn(NewPartnerPC, Partner, PartnerSpawn.GetLocation(), MatchId);
 	TryStartInitialSaveRestore();
 
 	if (!bResuming && NewShooterPC && NewPartnerPC && Shooter && Partner)
@@ -3221,7 +3240,7 @@ bool AOutlierGameMode::HandleExplicitPlayerLeave(
 void AOutlierGameMode::PossessMatchedPawn(
 	APlayerController* PlayerController,
 	APawn* Pawn,
-	const FVector& SpawnLocation)
+	const FVector& SpawnLocation, const FGuid& MatchId)
 {
 	if (!PlayerController || !Pawn)
 	{
@@ -3251,8 +3270,17 @@ void AOutlierGameMode::PossessMatchedPawn(
 	{
 		// Possess 전이라 클라는 아직 자기 Pawn 위치를 모른다. 서버가 이미 계산해둔
 		// 실제 스폰 위치를 같이 넘겨서, 클라가 레벨 액터를 추측해서 찾지 않게 한다.
-		FirstPersonController->ClientArenaLoad(SpawnLocation, 0,
-			GetWorld()->GetSubsystem<UOutlierArenaSubsystem>()->GetGameplayGeneration());
+		const UOutlierArenaSubsystem* Arena = GetWorld()->GetSubsystem<UOutlierArenaSubsystem>();
+		const uint32 Generation = Arena->GetGameplayGeneration();
+		if (GetNetMode() == NM_ListenServer && MatchId.IsValid())
+		{
+			const bool bUseStageBootstrap = Arena->UsesListenStageBootstrap() && !ActiveMatchSaveContext.bContinue;
+			FirstPersonController->ClientAdmitListenArena(SpawnLocation, Generation, MatchId, bUseStageBootstrap);
+		}
+		else
+		{
+			FirstPersonController->ClientArenaLoad(SpawnLocation, 0, Generation);
+		}
 	}
 }
 
@@ -4619,12 +4647,14 @@ bool AOutlierGameMode::ReloadArenaAndRespawnPair(
 		? RestoredInventory->GetWeaponInSlot(EWeaponSlot::Primary) : nullptr;
 	const AWeaponBase* RestoredPistol = RestoredInventory
 		? RestoredInventory->GetWeaponInSlot(EWeaponSlot::Secondary) : nullptr;
-	const AWeaponBase* RestoredPartnerWeapon = NewPartner->GetCurrentWeapon();
+	const AWeaponBase* RestoredPartnerPistol = NewPartner->GetCurrentWeapon();
+	const ALaserWeapon* RestoredPartnerLaser = NewPartner->GetLaserWeapon();
 	if (bApplyPresetLoadout && (NewShooter->GetAppliedPresentation() != EShooterPresentation::Suit
 		|| !RestoredRifle || RestoredRifle->GetClass() != RestoreRifleClass.Get()
 		|| !RestoredPistol || RestoredPistol->GetClass() != RestorePistolClass.Get()
 		|| NewShooter->GetCurrentWeapon() != RestoredRifle
-		|| !RestoredPartnerWeapon || RestoredPartnerWeapon->GetClass() != RestorePartnerWeaponClass.Get()))
+		|| !RestoredPartnerPistol || RestoredPartnerPistol->GetClass() != FixedLoadout.PartnerPistolClass.Get()
+		|| !RestoredPartnerLaser || RestoredPartnerLaser->GetClass() != FixedLoadout.PartnerLaserClass.Get()))
 	{
 		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Required suit/weapon restoration failed; aborting Generation=%u"), ReloadGeneration);
 		NewShooter->CleanupOwnedWeapons();
@@ -6010,7 +6040,7 @@ void AOutlierGameMode::TryCompleteArenaPossessions()
 		{
 			if (!ValidateArenaSpawnCapsule(Entry.Value.Get()))
 			{
-				UE_LOG(LogTemp, Warning, TEXT("[ArenaPlacement] Spawn capsule pending Gen=%u Pawn=%s"),
+				OUTLIER_LOG(Core, LogTemp, Log, TEXT("[ArenaPlacement] Spawn capsule pending Gen=%u Pawn=%s"),
 					PendingGameplayGeneration, *GetNameSafe(Entry.Value.Get()));
 				return;
 			}
@@ -6166,7 +6196,7 @@ void AOutlierGameMode::UpdateArenaPlacementReadiness()
 	{
 		if (ArenaPlacementPendingReason != PendingTarget)
 		{
-			UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] Waiting Gen=%u Target=%s"),
+			OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] Waiting Gen=%u Target=%s"),
 				PendingGameplayGeneration, *PendingTarget);
 			ArenaPlacementPendingReason = MoveTemp(PendingTarget);
 		}
@@ -6190,7 +6220,7 @@ void AOutlierGameMode::UpdateArenaPlacementReadiness()
 		if (bReady)
 		{
 			MarkArenaReloadProgress();
-			UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] Ready Gen=%u Revision=%u Parts=%d"),
+			OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] Ready Gen=%u Revision=%u Parts=%d"),
 				PendingGameplayGeneration, ArenaPlacementSnapshot.Revision, ArenaPlacementSnapshot.Parts.Num());
 		}
 		for (const auto& Entry : PendingPossessions)
@@ -6309,7 +6339,7 @@ void AOutlierGameMode::OnClientArenaPlacementReady(APlayerController* Controller
 	{
 		ReadyArenaPlacementPlayers.Add(Controller);
 		MarkArenaReloadProgress();
-		UE_LOG(LogTemp, Display, TEXT("[ArenaPlacement][Server] ACK Gen=%u Revision=%u PC=%s"),
+		OUTLIER_LOG(Core, LogTemp, Display, TEXT("[ArenaPlacement][Server] ACK Gen=%u Revision=%u PC=%s"),
 			Generation, Revision, *GetNameSafe(Controller));
 		TryCompleteArenaPossessions();
 	}
@@ -6428,17 +6458,30 @@ bool AOutlierGameMode::BuildFixedRestoreLoadout(FOutlierLoadoutSnapshot& Snapsho
 {
 	const AWeaponBase* Rifle = RestoreRifleClass ? RestoreRifleClass->GetDefaultObject<AWeaponBase>() : nullptr;
 	const AWeaponBase* Pistol = RestorePistolClass ? RestorePistolClass->GetDefaultObject<AWeaponBase>() : nullptr;
-	if (!Rifle || !Pistol || !RestorePartnerWeaponClass
+	UClass* LegacyClass = RestorePartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PartnerPistolClass = RestorePartnerPistolClass.Get();
+	UClass* PartnerLaserClass = RestorePartnerLaserClass.Get();
+	if (!PartnerPistolClass)
+	{
+		PartnerPistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : nullptr;
+	}
+	if (!PartnerLaserClass)
+	{
+		PartnerLaserClass = bLegacyLaser ? LegacyClass : nullptr;
+	}
+	if (!Rifle || !Pistol || !PartnerPistolClass || !PartnerLaserClass
 		|| RestoreRifleClass->HasAnyClassFlags(CLASS_Abstract)
 		|| RestorePistolClass->HasAnyClassFlags(CLASS_Abstract)
-		|| RestorePartnerWeaponClass->HasAnyClassFlags(CLASS_Abstract)
+		|| PartnerPistolClass->HasAnyClassFlags(CLASS_Abstract)
+		|| PartnerLaserClass->HasAnyClassFlags(CLASS_Abstract)
 		|| Rifle->GetWeaponType() != EWeaponType::Rifle
 		|| Pistol->GetWeaponType() != EWeaponType::Pistol)
 	{
-		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Set concrete Rifle, Pistol and Partner weapon BP classes in GameMode Class Defaults > Loadout > Restore. Mode=%s Rifle=%s Pistol=%s Partner=%s"),
+		UE_LOG(LogTemp, Error, TEXT("[FixedLoadout] Set concrete Shooter Rifle/Pistol and Partner Pistol/Laser classes in GameMode Loadout Restore. Mode=%s Rifle=%s Pistol=%s PartnerPistol=%s PartnerLaser=%s"),
 			*GetPathNameSafe(GetClass()),
 			*GetNameSafe(RestoreRifleClass.Get()), *GetNameSafe(RestorePistolClass.Get()),
-			*GetNameSafe(RestorePartnerWeaponClass.Get()));
+			*GetNameSafe(PartnerPistolClass), *GetNameSafe(PartnerLaserClass));
 		return false;
 	}
 
@@ -6449,7 +6492,9 @@ bool AOutlierGameMode::BuildFixedRestoreLoadout(FOutlierLoadoutSnapshot& Snapsho
 	FOutlierWeaponSnapshot& Secondary = Snapshot.SlotSnapshots[static_cast<int32>(EWeaponSlot::Secondary)];
 	Secondary.WeaponClass = RestorePistolClass;
 	Secondary.CurrentAmmo = INDEX_NONE;
-	Snapshot.PartnerWeaponClass = RestorePartnerWeaponClass;
+	Snapshot.PartnerPistolClass = PartnerPistolClass;
+	Snapshot.PartnerLaserClass = PartnerLaserClass;
+	Snapshot.PartnerWeaponClass = nullptr;
 	Snapshot.CurrentSlot = EWeaponSlot::Primary;
 	return true;
 }
@@ -6490,22 +6535,40 @@ void AOutlierGameMode::RestorePairLoadout(
 		Inventory->RestoreLoadout(Snapshot, bRestoreCheckpointAmmo);
 	}
 
-	// Partner 는 InventoryComponent 가 없고 무기도 하나뿐이라 여기서 직접 처리한다.
-	// 순서는 ASuitInteraction::ApplySuit 의 Partner 지급과 같다 (스폰 -> 장착 -> 표시).
-	if (Partner && Snapshot.PartnerWeaponClass)
+	if (!Partner || (!Snapshot.PartnerPistolClass && !Snapshot.PartnerLaserClass && !Snapshot.PartnerWeaponClass))
 	{
-		if (AWeaponBase* PartnerWeapon = AWeaponBase::SpawnLoadoutWeapon(
-				GetWorld(), Snapshot.PartnerWeaponClass, Partner))
+		return;
+	}
+
+	// 이전 단일 무기 기록은 종류에 맞는 슬롯에 복원하고, 빠진 무기만 GameMode 설정으로 채운다.
+	UClass* LegacyClass = Snapshot.PartnerWeaponClass.Get();
+	const bool bLegacyLaser = LegacyClass && LegacyClass->IsChildOf(ALaserWeapon::StaticClass());
+	UClass* PistolClass = Snapshot.PartnerPistolClass.Get();
+	UClass* LaserClass = Snapshot.PartnerLaserClass.Get();
+	if (!PistolClass)
+	{
+		PistolClass = LegacyClass && !bLegacyLaser ? LegacyClass : RestorePartnerPistolClass.Get();
+	}
+	if (!LaserClass)
+	{
+		LaserClass = bLegacyLaser ? LegacyClass : RestorePartnerLaserClass.Get();
+	}
+
+	AWeaponBase* RestoredPistol = AWeaponBase::SpawnLoadoutWeapon(GetWorld(), PistolClass, Partner);
+	AWeaponBase* RestoredLaser = AWeaponBase::SpawnLoadoutWeapon(GetWorld(), LaserClass, Partner);
+	if (!Partner->EquipSuitWeapons(Cast<ARangedWeaponBase>(RestoredPistol), Cast<ALaserWeapon>(RestoredLaser)))
+	{
+		// 두 무기를 모두 장착할 수 있어야 한 번에 복원한다.
+		if (RestoredPistol)
 		{
-			Partner->EquipWeapon(PartnerWeapon);
-			PartnerWeapon->ShowEquippedPresentation();
+			RestoredPistol->Destroy();
 		}
-		else
+		if (RestoredLaser)
 		{
-			UE_LOG(LogTemp, Error,
-				TEXT("[RestorePairLoadout] Partner weapon spawn failed Class=%s"),
-				*GetNameSafe(Snapshot.PartnerWeaponClass.Get()));
+			RestoredLaser->Destroy();
 		}
+		UE_LOG(LogTemp, Error, TEXT("[RestorePairLoadout] Partner weapon restore failed Pistol=%s Laser=%s"),
+			*GetNameSafe(PistolClass), *GetNameSafe(LaserClass));
 	}
 }
 

@@ -1,4 +1,5 @@
 #include "Shooter/ShooterCharacterMovementComponent.h"
+#include "Logging/OutlierLog.h"
 
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterMovementComponent.h"
@@ -1144,7 +1145,7 @@ bool UShooterCharacterMovementComponent::DoJump(bool bReplayingMoves, float Delt
 		// 보정으로 저장된 이동을 재생할 때는 같은 점프의 진단 로그를 반복하지 않는다.
 		if (bCoyoteJumpAttempt && !bReplayingMoves)
 		{
-			UE_LOG(LogShooterCoyote, Log,
+			OUTLIER_LOG(Shooter, LogShooterCoyote, Log,
 				TEXT("[CoyoteJump] Success Owner=%s Side=%s Remaining=%.1fms"),
 				*GetNameSafe(CharacterOwner), CharacterOwner->HasAuthority() ? TEXT("Server") : TEXT("ClientPrediction"),
 				CoyoteRemainingTime * 1000.0f);

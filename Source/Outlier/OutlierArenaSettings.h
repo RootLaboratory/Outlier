@@ -14,6 +14,21 @@ class UEnemyAdaptationDefinition;
 class UEnemyPoolDefinition;
 class URoomCombatDefinition;
 
+USTRUCT()
+struct FOutlierListenStageMaps
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "4"))
+	int32 Stage = 1;
+
+	UPROPERTY(EditAnywhere)
+	TSoftObjectPtr<UWorld> Environment;
+
+	UPROPERTY(EditAnywhere)
+	TSoftObjectPtr<UWorld> Gameplay;
+};
+
 /**
  * 
  */
@@ -26,6 +41,10 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly)
 	TSoftObjectPtr<UWorld> ArenaLevel;
+
+	// Arena 맵의 스트리밍 목록에 등록된 Env·Gameplay 맵을 Stage별로 지정한다.
+	UPROPERTY(Config, EditAnywhere, Category = "Arena|Levels")
+	TArray<FOutlierListenStageMaps> ListenStageMaps;
 
 	/** 레벨 로드 요청과 함께 준비할 BGM 목록. 전환에 필요한 Start/Loop/End도 각각 지정한다. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Arena|Audio", meta = (Categories = "Audio.Context.Bgm"))
@@ -85,7 +104,7 @@ public:
 	FString ArenaWorkerHost = TEXT("127.0.0.1");
 
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Network|Process", meta = (
-		DisplayName = "Arena Count", ClampMin = "1", ClampMax = "16",
+		DisplayName = "Arena Count", ClampMin = "1", ClampMax = "256",
 		ToolTip = "Dedicated Lobby 시작 시 실행할 Arena Worker 수입니다. 변경 사항을 적용하려면 Dedicated Lobby를 재시작하세요."))
 	int32 StaticArenaSlots = 4;
 

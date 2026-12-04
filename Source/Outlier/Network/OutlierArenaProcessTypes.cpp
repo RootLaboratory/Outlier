@@ -245,7 +245,7 @@ void FOutlierArenaSlotRegistry::Initialize(
 {
 	Slots.Reset();
 	const FString NormalizedHost = Host.TrimStartAndEnd();
-	const int32 SafeCount = FMath::Clamp(SlotCount, 1, 16);
+	const int32 SafeCount = FMath::Clamp(SlotCount, MinSlotCount, MaxSlotCount);
 	Slots.Reserve(SafeCount);
 	for (int32 SlotId = 0; SlotId < SafeCount; ++SlotId)
 	{

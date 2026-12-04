@@ -22,6 +22,7 @@
 #include "Engine/NetDriver.h"
 #include "EngineUtils.h"
 #include "Misc/CommandLine.h"
+#include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -309,9 +310,8 @@ struct FProbe
 };
 
 FProbe Probe;
-struct FRegister
-{
-	FRegister()
+FDelayedAutoRegisterHelper Register(EDelayedRegisterRunPhase::EndOfEngineInit,
+	[]()
 	{
 		Probe.bEnabled = FParse::Value(FCommandLine::Get(), TEXT("OutlierHearingProbe="), Probe.Role)
 			&& FParse::Value(FCommandLine::Get(), TEXT("OutlierHearingOutput="), Probe.Output);
@@ -319,7 +319,6 @@ struct FRegister
 		Probe.WallStarted = FPlatformTime::Seconds();
 		FWorldDelegates::OnWorldTickStart.AddRaw(&Probe, &FProbe::Before);
 		FWorldDelegates::OnWorldPostActorTick.AddRaw(&Probe, &FProbe::After);
-	}
-} Register;
+	});
 }
 #endif

@@ -6,6 +6,7 @@
 #include "SuitInteraction.generated.h"
 
 class AFirstPersonCharacter;
+class ALaserWeapon;
 class ARangedWeaponBase;
 class AShooterCharacter;
 class AWeaponBase;
@@ -31,7 +32,8 @@ public:
 #if WITH_EDITOR
 	// PIE 테스트 도구도 실제 슈트 지급과 같은 콘텐츠 설정을 읽는다.
 	TSubclassOf<AWeaponBase> GetEditorShooterRifleClass() const { return ShooterRifleClass; }
-	TSubclassOf<ARangedWeaponBase> GetEditorPartnerWeaponClass() const { return PartnerWeaponClass; }
+	TSubclassOf<ARangedWeaponBase> GetEditorPartnerWeaponClass() const;
+	TSubclassOf<ALaserWeapon> GetEditorPartnerLaserClass() const;
 	USkeletalMesh* GetEditorShooterFirstPersonMesh() const { return ShooterFirstPersonMesh; }
 	USkeletalMesh* GetEditorShooterThirdPersonMesh() const { return ShooterThirdPersonMesh; }
 #endif
@@ -63,6 +65,13 @@ protected:
 	TSubclassOf<AWeaponBase> ShooterRifleClass;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Suit|Weapon")
+	TSubclassOf<ARangedWeaponBase> PartnerPistolClass;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Suit|Weapon")
+	TSubclassOf<ALaserWeapon> PartnerLaserClass;
+
+	// 한 자루만 지정한 기존 슈트 Blueprint의 클래스는 보존한다.
+	UPROPERTY()
 	TSubclassOf<ARangedWeaponBase> PartnerWeaponClass;
 
 	// Shooter의 Yaw 기준 상대 위치다. 두 화면이 가려진 뒤 서버에서만 이동한다.
@@ -85,7 +94,10 @@ private:
 	TObjectPtr<AWeaponBase> StoredShooterRifle;
 
 	UPROPERTY(Transient)
-	TObjectPtr<ARangedWeaponBase> StoredPartnerWeapon;
+	TObjectPtr<ARangedWeaponBase> StoredPartnerPistol;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ALaserWeapon> StoredPartnerLaser;
 
 	bool bConsumed = false;
 	TWeakObjectPtr<AShooterCharacter> ReservedShooter;

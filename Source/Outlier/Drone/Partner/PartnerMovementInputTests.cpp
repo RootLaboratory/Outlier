@@ -166,7 +166,7 @@ bool FPartnerMovementRecoveryTest::RunTest(const FString& Parameters)
 	Partner->InputConfig = Config;
 	UEnhancedInputComponent* Input = NewObject<UEnhancedInputComponent>(Partner);
 	Partner->SetupPlayerInputComponent(Input);
-	for (const UInputAction* Action : {Config->MoveAction.Get(), Config->VerticalMoveAction, Config->FreeMoveAction})
+	for (const UInputAction* Action : {Config->MoveAction.Get(), Config->VerticalMoveAction})
 	{
 		for (ETriggerEvent Event : {ETriggerEvent::Completed, ETriggerEvent::Canceled})
 		{
@@ -183,11 +183,65 @@ bool FPartnerMovementRecoveryTest::RunTest(const FString& Parameters)
 				}
 			}
 			TestTrue(TEXT("Each movement action binds Completed and Canceled"), bExecuted);
-			if (Action == Config->MoveAction) TestTrue(TEXT("Move end clears direction"), Flight->CurrentMoveInput.IsNearlyZero());
-			if (Action == Config->VerticalMoveAction) TestEqual(TEXT("Vertical end clears input"), Flight->VerticalInput, 0.0f);
-			if (Action == Config->FreeMoveAction) TestEqual(TEXT("Free move end clears mode"), Partner->MoveMode, EPartnerMoveMode::Normal);
+			if (Action == Config->MoveAction)
+			{
+				TestTrue(TEXT("Move end clears direction"), Flight->CurrentMoveInput.IsNearlyZero());
+			}
+			if (Action == Config->VerticalMoveAction)
+			{
+				TestEqual(TEXT("Vertical end clears input"), Flight->VerticalInput, 0.0f);
+			}
+			TestEqual(TEXT("Releasing movement input does not change flight mode"), Partner->MoveMode, EPartnerMoveMode::FreeMove);
 		}
 	}
+	for (const auto& Binding : Input->GetActionEventBindings())
+	{
+		TestNotEqual(TEXT("Legacy free move action is not bound"), Binding->GetAction(), static_cast<const UInputAction*>(Config->FreeMoveAction));
+	}
+	Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::FreeMove);
+	TestEqual(TEXT("Free move selects pitch-relative steering"), Flight->GetFlightInputMode(), EFlightInputMode::Free);
+	Controller->SetControlRotation(FRotator(30.0, 0.0, 0.0));
+	Flight->VerticalInput = 0.0f;
+	for (const float Direction : {1.0f, -1.0f})
+	{
+		Flight->CurrentMoveInput = FVector2D(0.0, Direction);
+		Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::FreeMove);
+		TestTrue(TEXT("Free move follows view pitch in both directions"),
+			FMath::IsNearlyEqual(Flight->BuildWorldMoveVector(1.0f).Z, 0.5 * Direction));
+		Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::AltitudeHold);
+		TestEqual(TEXT("Altitude hold keeps longitudinal movement level"), Flight->BuildWorldMoveVector(1.0f).Z, 0.0);
+	}
+	Flight->CurrentMoveInput = FVector2D::ZeroVector;
+	for (const EOutlierPartnerFlightMode FlightMode : {EOutlierPartnerFlightMode::AltitudeHold, EOutlierPartnerFlightMode::FreeMove})
+	{
+		Partner->HandleFlightModePreferenceChanged(FlightMode);
+		for (const float Vertical : {1.0f, -1.0f})
+		{
+			Flight->VerticalInput = Vertical;
+			TestEqual(TEXT("Both modes retain separate ascend and descend controls"), Flight->BuildWorldMoveVector(1.0f).Z, double(Vertical));
+		}
+	}
+	Flight->VerticalInput = 0.0f;
+	for (const EPartnerMoveMode FollowMode : {EPartnerMoveMode::CameraAssist, EPartnerMoveMode::SyncMove})
+	{
+		Partner->ApplyMoveMode(FollowMode);
+		Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::AltitudeHold);
+		TestEqual(TEXT("Setting changes preserve active follow"), Partner->MoveMode, FollowMode);
+		Flight->StopAutoFollow();
+		TestEqual(TEXT("Ending follow restores the latest manual choice"), Partner->MoveMode, EPartnerMoveMode::Normal);
+		Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::FreeMove);
+		Partner->ApplyMoveMode(FollowMode);
+		Flight->StopAutoFollow();
+		TestEqual(TEXT("Ending follow restores free move"), Partner->MoveMode, EPartnerMoveMode::FreeMove);
+	}
+	Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::AltitudeHold);
+	const FGuid FlightModeBlock = FGuid::NewGuid();
+	Partner->AcquireSuitTransitionBlock(FlightModeBlock);
+	Partner->HandleFlightModePreferenceChanged(EOutlierPartnerFlightMode::FreeMove);
+	TestEqual(TEXT("Input blocking defers the new flight mode"), Partner->MoveMode, EPartnerMoveMode::Normal);
+	Partner->ReleaseSuitTransitionBlock(FlightModeBlock);
+	TestEqual(TEXT("Unblocking restores the latest choice"), Partner->MoveMode, EPartnerMoveMode::FreeMove);
+
 	Flight->CurrentMoveInput = FVector2D(1, 0);
 	Flight->VerticalInput = 1.0f;
 	Movement->Velocity = Momentum;

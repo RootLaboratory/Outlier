@@ -293,12 +293,12 @@ bool FAutoTurretSightTest::RunTest(const FString& Parameters)
 	if (Parameters == TEXT("LaserCommitOcclusion"))
 	{
 		const FVector LockedPoint = Seen;
-		CastChecked<ALaserWeapon>(Weapon)->BeginCharge(0.0f, 0.1f);
+		const uint32 ChargeId = CastChecked<ALaserWeapon>(Weapon)->BeginCharge(0.0f, 0.1f);
 		Fixture.Block(FVector(300, 0, 150), FVector(15, 500, 500));
 		TestTrue(TEXT("Charging laser loses real Head sight behind a wall"), Query() == UAISense_Sight::EVisibilityResult::NotVisible);
 		Target->TurretHeadMesh->AddWorldOffset(FVector(0, 100, 0));
 		TestTrue(TEXT("Laser override retains the last observed point after hidden Head movement"), Observer->GetCombatAimPoint(Target).Equals(LockedPoint, 0.1));
-		TestTrue(TEXT("Committed laser still fires at its stored point without a new LOS wait"), Observer->StartAttackLocation(LockedPoint));
+		TestTrue(TEXT("Committed laser still fires at its stored point without a new LOS wait"), Observer->StartAttackLocation(LockedPoint, ChargeId));
 		TestTrue(TEXT("Committed laser produces an actual impact snapshot"), HasLaserShot());
 		TestEqual(TEXT("The real wall absorbs the laser with no target damage"), Target->GetCurrentHealth(), BeforeHealth);
 		Observer->StopCurrentAttack();
@@ -322,7 +322,9 @@ bool FAutoTurretSightTest::RunTest(const FString& Parameters)
 			*GetNameSafe(PredictedHit.GetActor()), *GetNameSafe(PredictedHit.GetComponent()), *PredictedHit.BoneName.ToString(),
 			*Target->TurretHeadMesh->Bounds.GetBox().ToString()));
 	}
-	const bool bStarted = bLaser ? Observer->StartAttackLocation(Seen) : Observer->StartAttackTarget(Target);
+	const bool bStarted = bLaser
+		? Observer->StartAttackLocation(Seen, CastChecked<ALaserWeapon>(Weapon)->BeginCharge(0.0f, 0.1f))
+		: Observer->StartAttackTarget(Target);
 	TestTrue(TEXT("Prepared aligned actual weapon accepts the shot"), bStarted);
 	TestTrue(TEXT("Accepted request produces an actual shot"), bLaser ? HasLaserShot() : Weapon->GetCurrentAmmo() < BeforeAmmo);
 	TestTrue(TEXT("Real hitscan applies authoritative damage to the exposed Head"), Target->GetCurrentHealth() < BeforeHealth);

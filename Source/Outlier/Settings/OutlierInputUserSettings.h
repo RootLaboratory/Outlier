@@ -26,6 +26,13 @@ enum class EOutlierSprintInputMode : uint8
 	Hold
 };
 
+UENUM(BlueprintType)
+enum class EOutlierPartnerFlightMode : uint8
+{
+	AltitudeHold,
+	FreeMove
+};
+
 // 키 프로필과 같은 로컬 사용자 파일에 역할별 선호도만 저장한다.
 UCLASS()
 class OUTLIER_API UOutlierInputUserSettings : public UEnhancedInputUserSettings
@@ -33,6 +40,9 @@ class OUTLIER_API UOutlierInputUserSettings : public UEnhancedInputUserSettings
 	GENERATED_BODY()
 
 public:
+	EOutlierPartnerFlightMode GetPartnerFlightMode() const;
+	bool SetPartnerFlightMode(EOutlierPartnerFlightMode Mode);
+
 	virtual void Serialize(FArchive& Ar) override;
 
 	EOutlierSprintInputMode GetSprintInputMode(EOutlierPlayerRole Role) const;
@@ -70,6 +80,9 @@ private:
 
 	UPROPERTY(SaveGame)
 	EOutlierSprintInputMode PartnerSprintInputMode = EOutlierSprintInputMode::Toggle;
+
+	UPROPERTY(SaveGame)
+	EOutlierPartnerFlightMode PartnerFlightMode = EOutlierPartnerFlightMode::AltitudeHold;
 
 	// 저장 파일이 없을 때의 값이 곧 SettingBackup 초기값이다.
 	UPROPERTY(SaveGame)

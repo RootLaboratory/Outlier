@@ -37,24 +37,28 @@ class OUTLIER_API ALaserWeapon : public ARangedWeaponBase
 
 public:
 	ALaserWeapon();
-	void BeginCharge(float ChargeDuration, float BeamDuration);
+	uint32 BeginCharge(float ChargeDuration, float BeamDuration, float MaxHoldDuration = 0.0f);
+	uint32 BeginConfiguredCharge();
+	bool IsShowingCharge() const;
+	float GetChargePresentationProgress() const;
 	void EndLaserPresentation();
 
 	virtual void StartAttack() override;
 	virtual void PerformAttack() override;
 	virtual void StopAttack() override;
 	virtual bool CanAttack() const override { return Super::CanAttack() && CanPresentLaser(); }
-	virtual bool CanReload() const override { return false; }
-	virtual float GetCurrentSpread() const override { return 0.0f; }
-	virtual void ApplyRecoil() override {}
-	virtual void ApplyBloomPerShot() override {}
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
+	UPROPERTY(EditDefaultsOnly, Category = "Laser|Charge")
+	bool bUseCoreChargeSettings = false;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Laser|Charge", meta = (ClampMin = "0.0", Units = "s"))
+	float ConfiguredBeamDuration = 0.25f;
+
 	virtual bool UsesShooterWallShot() const override { return false; }
-	virtual void InitializeFromDataTables() override;
 	virtual void OnRep_EquippedState() override;
 	virtual void OnHitscanShotResolved(const FVector& ShotStart, const FVector& TraceEnd, const FVector& ImpactNormal,
 		bool bHasImpact, FName FiredMuzzleSocketName) override;
@@ -64,10 +68,9 @@ protected:
 private:
 	friend class FOutlierLaserWeaponConfigurationTest;
 	friend class FOutlierLaserWeaponPresentationTest;
-	void EnforceSingleShotConfiguration();
 	bool CanPresentLaser() const;
 	bool ResolveLaserMuzzle(FName PreferredSocket, USkeletalMeshComponent*& OutComponent,
-		FName& OutSocket, FTransform& OutTransform) const;
+		FName& OutSocket, FTransform& OutTransform, bool bFirstPerson = false) const;
 	double GetPresentationTime() const;
 	void ApplyPresentation(const FLaserWeaponPresentation& State);
 	void UpdateLocalPresentation();

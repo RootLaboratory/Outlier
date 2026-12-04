@@ -40,6 +40,10 @@ bool FOutlierSprintInputSettingsTest::RunTest(const FString& Parameters)
 	UOutlierInputUserSettings* Settings = NewObject<UOutlierInputUserSettings>();
 	TestEqual(TEXT("Shooter defaults to Hold"), Settings->GetSprintInputMode(ERole::Shooter), EMode::Hold);
 	TestEqual(TEXT("Partner defaults to Toggle"), Settings->GetSprintInputMode(ERole::Partner), EMode::Toggle);
+	using EFlight = EOutlierPartnerFlightMode;
+	TestEqual(TEXT("Partner flight defaults to altitude hold"), Settings->GetPartnerFlightMode(), EFlight::AltitudeHold);
+	TestTrue(TEXT("Partner flight accepts free move"), Settings->SetPartnerFlightMode(EFlight::FreeMove));
+	TestFalse(TEXT("Invalid flight mode rejected"), Settings->SetPartnerFlightMode(static_cast<EFlight>(255)));
 	TestTrue(TEXT("Shooter accepts Hold"), Settings->SetSprintInputMode(ERole::Shooter, EMode::Hold));
 	TestEqual(TEXT("Shooter change preserves Partner"), Settings->GetSprintInputMode(ERole::Partner), EMode::Toggle);
 	TestFalse(TEXT("None is not a configurable role"), Settings->SetSprintInputMode(ERole::None, EMode::Hold));
@@ -56,6 +60,7 @@ bool FOutlierSprintInputSettingsTest::RunTest(const FString& Parameters)
 	};
 	if (UOutlierInputUserSettings* Loaded = RoundTrip(Settings))
 	{
+		TestEqual(TEXT("Partner flight preference restored"), Loaded->GetPartnerFlightMode(), EFlight::FreeMove);
 		TestEqual(TEXT("Shooter preference restored"), Loaded->GetSprintInputMode(ERole::Shooter), EMode::Hold);
 		TestEqual(TEXT("Partner preference restored independently"), Loaded->GetSprintInputMode(ERole::Partner), EMode::Toggle);
 		Loaded->SetSprintInputMode(ERole::Partner, EMode::Hold);
@@ -81,6 +86,7 @@ bool FOutlierSprintInputSettingsTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Invalid Partner preserves Shooter Hold"), Loaded->GetSprintInputMode(ERole::Shooter), EMode::Hold);
 	}
 	UOutlierInputUserSettings* OtherUser = NewObject<UOutlierInputUserSettings>();
+	TestEqual(TEXT("Another local user keeps its own flight preference"), OtherUser->GetPartnerFlightMode(), EFlight::AltitudeHold);
 	TestEqual(TEXT("Another settings owner keeps its own default"), OtherUser->GetSprintInputMode(ERole::Partner), EMode::Toggle);
 
 	UEnhancedInputUserSettings* OldSettings = NewObject<UEnhancedInputUserSettings>();
@@ -116,6 +122,7 @@ bool FOutlierSprintInputSettingsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Legacy active profile preserved"), Migrated->GetActiveKeyProfileId(), ProfileArgs.ProfileStringIdentifier);
 	TestEqual(TEXT("Legacy save without Shooter field defaults to Hold"), Migrated->GetSprintInputMode(ERole::Shooter), EMode::Hold);
 	TestEqual(TEXT("Legacy save without Partner field defaults to Toggle"), Migrated->GetSprintInputMode(ERole::Partner), EMode::Toggle);
+	TestEqual(TEXT("Legacy save defaults to altitude hold"), Migrated->GetPartnerFlightMode(), EFlight::AltitudeHold);
 	Migrated->RegisterInputMappingContext(Context);
 	const FPlayerKeyMapping* MigratedKey = Migrated->FindCurrentMappingForSlot(MapArgs.MappingName, MapArgs.Slot);
 	if (TestNotNull(TEXT("Migrated key mapping exists"), MigratedKey))

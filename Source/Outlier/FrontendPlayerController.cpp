@@ -14,6 +14,7 @@
 #include "InputMappingContext.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Network/OutlierArenaSubsystem.h"
 #include "Network/OutlierMatchmakingSubsystem.h"
 #include "OutlierGameInstance.h"
 #include "TimerManager.h"
@@ -509,6 +510,16 @@ void AFrontendPlayerController::ServerRequestCancelMatchmaking_Implementation()
 	}
 }
 
+void AFrontendPlayerController::ClientSetListenGuestArenaPreload_Implementation(
+	const FGuid& MatchId, bool bStart)
+{
+	if (UOutlierArenaSubsystem* Arena = GetWorld()
+		? GetWorld()->GetSubsystem<UOutlierArenaSubsystem>() : nullptr)
+	{
+		Arena->SetListenGuestArenaPreload(MatchId, bStart);
+	}
+}
+
 void AFrontendPlayerController::ClientPrepareForMatch_Implementation()
 {
 	PrepareForMatch();
@@ -567,6 +578,12 @@ void AFrontendPlayerController::ClientHandoffToArena_Implementation(const FStrin
 	{
 		Cinematic->BeginInitialIntroBlackout(true);
 	}
+#if !UE_BUILD_SHIPPING
+	if (FParse::Param(FCommandLine::Get(), TEXT("OutlierArenaEntryTiming")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[ArenaEntryTiming] ClientTravel Seconds=%.6f"), FPlatformTime::Seconds());
+	}
+#endif
 	ClientTravel(ArenaUrl, TRAVEL_Absolute);
 }
 

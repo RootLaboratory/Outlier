@@ -32,6 +32,8 @@ struct FOutlierMatchSaveContext
 	FGuid SaveId;
 	FString KeyVerifier;
 	bool bContinue = false;
+	// 로컬 Listen 입장에만 사용하는 선로드 순서. 저장 및 Worker 핸드오프 형식에 포함하지 않는다.
+	uint8 ListenResumeStage = 0;
 
 	bool IsValid() const
 	{
@@ -81,6 +83,9 @@ struct FOutlierArenaSlotRecord
 class OUTLIER_API FOutlierArenaSlotRegistry
 {
 public:
+	static constexpr int32 MinSlotCount = 1;
+	static constexpr int32 MaxSlotCount = 256;
+
 	void Initialize(const FString& Host, int32 BasePort, int32 SlotCount);
 
 	bool MarkStarting(int32 SlotId, uint32 ProcessId);

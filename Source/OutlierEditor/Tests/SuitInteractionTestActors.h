@@ -8,6 +8,7 @@
 #include "FirstPerson/FirstPersonPlayerController.h"
 #include "Interaction/SuitInteraction.h"
 #include "Shooter/ShooterCharacter.h"
+#include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 #include "SuitInteractionTestActors.generated.h"
 
@@ -155,6 +156,7 @@ public:
 		ShooterFirstPersonMesh = FirstPersonMesh;
 		ShooterThirdPersonMesh = ThirdPersonMesh;
 		ShooterRifleClass = ASuitInteractionTestRifle::StaticClass();
-		PartnerWeaponClass = ASuitInteractionTestPartnerWeapon::StaticClass();
+		PartnerPistolClass = ASuitInteractionTestPartnerWeapon::StaticClass();
+		PartnerLaserClass = ALaserWeapon::StaticClass();
 	}
 };

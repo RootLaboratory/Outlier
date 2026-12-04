@@ -537,8 +537,11 @@ void AFirstPersonPlayerController::UpdatePairMarkerPlacement()
 	}
 	// HUD 레이어가 교체되면 공용 타깃 HUD가 다음 투영에서 기존 마커를 다시 붙인다.
 	bool bShowRearIndicator = false;
+	FVector2D EdgeDirection = FVector2D::ZeroVector;
 	PairMarkerHud->UpdateContent(PairMarkerWidget, !IsPairMarkerTargetVisible(), Position, PairMarkerWidget->MarkerSize,
-		PairMarkerWidget->HudPresentation, FVector2D(0.5, 1.0), &bShowRearIndicator);
+		PairMarkerWidget->HudPresentation, FVector2D(0.5, 1.0), &bShowRearIndicator,
+		&EdgeDirection, PairMarkerWidget->GetOffscreenArrowInset());
 	PairMarkerWidget->SetRearIndicatorVisible(bShowRearIndicator);
+	PairMarkerWidget->UpdateOffscreenArrow(EdgeDirection);
 	PairMarkerWidget->UpdateDamagePulse();
 }

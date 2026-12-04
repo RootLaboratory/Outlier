@@ -24,7 +24,7 @@ public:
 	bool ConfigureNewSave(const FGuid& OwnerId, const FGuid& SaveId, const FString& KeyVerifier);
 	bool LoadLatestSave(const FGuid& OwnerId, const FGuid& SaveId, const FString& KeyVerifier);
 	bool ValidateResumeKey(const FGuid& OwnerId, const FGuid& SaveId,
-		const FGuid& ResumeKey, FString& OutKeyVerifier) const;
+		const FGuid& ResumeKey, FString& OutKeyVerifier, FGameplayTag* OutRoomTag = nullptr) const;
 	static FString MakeKeyVerifier(const FGuid& ResumeKey);
 	FGuid GetActiveSaveId() const { return ActiveSaveId; }
 	bool CaptureInitialSnapshot(const FOutlierCheckpointSnapshot& Snapshot);

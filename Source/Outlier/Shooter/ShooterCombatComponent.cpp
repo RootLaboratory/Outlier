@@ -169,7 +169,10 @@ void UShooterCombatComponent::TryReload()
 		return;
 	}
 
-	if (ShooterCharacter->CurrentWeapon && ShooterCharacter->CurrentWeapon->IsAttacking())
+	const bool bWasAttacking = ShooterCharacter->CurrentWeapon->IsAttacking();
+	// 장전 전에 실제로 시작한 연사만 이어 간다. 달리기 해제 뒤 대기 중인 첫 발은 취소한다.
+	const bool bResumeHeldFire = bWasAttacking && bFireInputHeld && bWantsToFire;
+	if (bWasAttacking)
 	{
 		OUTLIER_LOG(Shooter, LogTemp, Log, TEXT("%s %s TryReload stopping active attack before reload"), OutlierNet::GetNetPrefix(ShooterCharacter), *ShooterCharacter->GetName());
 		ShooterCharacter->CurrentWeapon->StopAttack();
@@ -224,6 +227,9 @@ void UShooterCombatComponent::TryReload()
 		return;
 	}
 
+	// 장전을 실제로 시작한 무기에서만 완료 시 연사를 재개할 수 있다.
+	bResumeFireAfterReload = bResumeHeldFire && bFireInputHeld
+		&& RangedWeapon->IsAutomaticFire() && !RangedWeapon->HasFixedBurst();
 	BeginReloadInternal();
 }
 
@@ -258,6 +264,83 @@ void UShooterCombatComponent::HandleServerReloadRequest(AWeaponBase* Weapon, uin
 	const bool bAccepted = bIsReloading && ActiveReloadWeapon.Get() == Weapon;
 	Shooter->ClientReloadResult(Weapon, RequestId, EquipGeneration, bAccepted, false);
 	if (!bAccepted) ClearReloadRequest();
+}
+
+bool UShooterCombatComponent::IsActiveReloadFireTarget(const AShooterCharacter& Shooter,
+	const ARangedWeaponBase* Weapon, uint32 EquipGeneration) const
+{
+	return bIsReloading && IsValid(Weapon) && Weapon == ActiveReloadWeapon.Get() && Weapon == Shooter.CurrentWeapon
+		&& EquipGeneration == ActiveReloadEquipGeneration && EquipGeneration == Shooter.GetEquipActionGeneration()
+		&& Weapon->IsAutomaticFire() && !Weapon->HasFixedBurst() && !Shooter.IsWeaponEquipInputBlocked();
+}
+
+bool UShooterCombatComponent::RouteReloadFireInput(uint32 InputSequence, EReloadFireInput Input)
+{
+	AShooterCharacter* Shooter = GetShooterCharacter();
+	ARangedWeaponBase* Weapon = Cast<ARangedWeaponBase>(ActiveReloadWeapon.Get());
+	if (!Shooter || !Shooter->IsLocallyControlled() || ActiveReloadRequest == 0
+		|| !IsActiveReloadFireTarget(*Shooter, Weapon, ActiveReloadEquipGeneration))
+	{
+		return false;
+	}
+
+	if (Input == EReloadFireInput::Press)
+	{
+		if (bRequireFireRelease || Shooter->IsDead() || Shooter->IsSuitTransitionBlocked()
+			|| Shooter->IsArenaPlacementInputLocked())
+		{
+			return false;
+		}
+		UpdateFireInput(true);
+	}
+
+	// 수동 예측에서는 서버 요청과 Press가 같은 Actor의 Reliable RPC 순서로 전달된다.
+	// 이동 입력의 최신 홀드 값과 별개로 실제 누름·해제 순서를 장전 요청에 남긴다.
+	if (Shooter->HasAuthority())
+	{
+		HandleReloadFireInput(Weapon, ActiveReloadRequest, ActiveReloadEquipGeneration, InputSequence, Input);
+	}
+	else
+	{
+		Shooter->ServerReloadFireInput(Weapon, ActiveReloadRequest, ActiveReloadEquipGeneration, InputSequence, Input);
+	}
+	return true;
+}
+
+void UShooterCombatComponent::HandleReloadFireInput(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration,
+	uint32 InputSequence, EReloadFireInput Input)
+{
+	const AShooterCharacter* Shooter = GetShooterCharacter();
+	const ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(Weapon);
+	const bool bIsNewInput = InputSequence != 0 && (LastReloadFireInputSequence == 0
+		|| static_cast<int32>(InputSequence - LastReloadFireInputSequence) > 0);
+	if (!Shooter || !Shooter->HasAuthority() || Shooter->GetActionLock() != EShooterActionLock::Reload
+		|| RequestId == 0 || RequestId != ActiveReloadRequest || !bIsNewInput
+		|| !IsActiveReloadFireTarget(*Shooter, RangedWeapon, EquipGeneration)
+		|| Shooter->IsDead() || Shooter->IsSuitTransitionBlocked() || Shooter->IsArenaPlacementInputLocked())
+	{
+		return;
+	}
+
+	LastReloadFireInputSequence = InputSequence;
+	switch (Input)
+	{
+	case EReloadFireInput::Press:
+		if (!bRequireFireRelease)
+		{
+			bReloadFireReserved = true;
+			bReloadFireHeld = true;
+		}
+		break;
+	case EReloadFireInput::Cancel:
+		bReloadFireReserved = false;
+		// 입력 초기화는 첫 발과 홀드를 함께 지운다. 일반 해제는 예약한 첫 발을 보존한다.
+		[[fallthrough]];
+	case EReloadFireInput::Release:
+		bReloadFireHeld = false;
+		bResumeFireAfterReload = false;
+		break;
+	}
 }
 
 void UShooterCombatComponent::HandleReloadResult(AWeaponBase* Weapon, uint32 RequestId,
@@ -310,7 +393,14 @@ void UShooterCombatComponent::HandleReloadResult(AWeaponBase* Weapon, uint32 Req
 void UShooterCombatComponent::ClearReloadRequest()
 {
 	bDeferredAutoReloadPresentation = false;
-	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(ReloadPredictionTimerHandle);
+	bResumeFireAfterReload = false;
+	bReloadFireReserved = false;
+	bReloadFireHeld = false;
+	LastReloadFireInputSequence = 0;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(ReloadPredictionTimerHandle);
+	}
 	ActiveReloadRequest = 0;
 	ActiveReloadWeapon.Reset();
 	ActiveReloadEquipGeneration = 0;
@@ -558,9 +648,20 @@ void UShooterCombatComponent::UpdateFireInput(bool bHeld)
 void UShooterCombatComponent::ApplyFireInput(bool bHeld)
 {
 	const AShooterCharacter* Shooter = GetShooterCharacter();
-	if (!bHeld && (!Shooter || !Shooter->IsLocallyControlled())) bRequireFireRelease = false;
-	if (bHeld && Shooter && Shooter->IsWeaponEquipInputBlocked()) bRequireFireRelease = true;
+	if (!bHeld && (!Shooter || !Shooter->IsLocallyControlled()))
+	{
+		bRequireFireRelease = false;
+	}
+	if (bHeld && Shooter && Shooter->IsWeaponEquipInputBlocked())
+	{
+		bRequireFireRelease = true;
+	}
 	bFireInputHeld = bHeld && !bRequireFireRelease;
+	if (!bFireInputHeld)
+	{
+		bResumeFireAfterReload = false;
+		bAutoReloadRecoveryResumesFire = false;
+	}
 }
 
 bool UShooterCombatComponent::IsSprintBlockedByAttack() const
@@ -959,8 +1060,10 @@ void UShooterCombatComponent::ResumeHeldFireAfterWeaponOvercharge()
 
 	// 마지막 탄의 자동 재장전은 연사를 중단한다. 과부하가 재장전을 취소/충전한 뒤에는
 	// Started 입력이 다시 오지 않으므로 서버에 남은 Hold 의도로 한 번만 재개를 예약한다.
-	// StopAttack이 지운 발사 간격도 보장하고, 진행 중인 연사 타이머는 건드리지 않는다.
-	const float Delay = FMath::Max(Weapon->GetAttackRetryDelay(), Weapon->GetAutomaticFireInterval()) + KINDA_SMALL_NUMBER;
+	// RPM 무기는 StopAttack이 지운 발사 간격을 보장한다. 재사용 쿨다운은 남은 시간만 기다린다.
+	const float RetryDelay = Weapon->GetAttackRetryDelay();
+	const float Delay = (Weapon->GetReuseCooldown() > 0.0f
+		? RetryDelay : FMath::Max(RetryDelay, Weapon->GetAutomaticFireInterval())) + KINDA_SMALL_NUMBER;
 	const TWeakObjectPtr<ARangedWeaponBase> ExpectedWeapon(Weapon);
 	World->GetTimerManager().SetTimer(OverchargeFireRecoveryTimerHandle,
 		FTimerDelegate::CreateWeakLambda(this, [this, ExpectedWeapon]()
@@ -995,10 +1098,16 @@ void UShooterCombatComponent::HandleWeaponAttackStopped()
 
 void UShooterCombatComponent::HandleAutoReloadRequested()
 {
+	// 마지막 탄을 직접 발사한 연사만 재개 의도를 남긴다. 빈 무기 장착과 빈 탄창 입력은 장전만 요청한다.
+	StartAutoReload(bFireInputHeld && bWantsToFire);
+}
+
+void UShooterCombatComponent::StartAutoReload(bool bResumeHeldFire)
+{
 	AShooterCharacter* ShooterCharacter = GetShooterCharacter();
 	if (!ShooterCharacter || !ShooterCharacter->HasAuthority() || !CanReloadInCurrentState())
 	{
-		RequestAutoReloadRecovery();
+		QueueAutoReloadRecovery(bResumeHeldFire);
 		return;
 	}
 
@@ -1016,7 +1125,7 @@ void UShooterCombatComponent::HandleAutoReloadRequested()
 
 	if (!ShooterCharacter->CanStartAction(EShooterActionLock::Reload))
 	{
-		RequestAutoReloadRecovery();
+		QueueAutoReloadRecovery(bResumeHeldFire);
 		return;
 	}
 
@@ -1030,10 +1139,17 @@ void UShooterCombatComponent::HandleAutoReloadRequested()
 		return;
 	}
 
+	bResumeFireAfterReload = bResumeHeldFire && bFireInputHeld
+		&& RangedWeapon->IsAutomaticFire() && !RangedWeapon->HasFixedBurst();
 	BeginReloadInternal();
 }
 
 void UShooterCombatComponent::RequestAutoReloadRecovery()
+{
+	QueueAutoReloadRecovery(false);
+}
+
+void UShooterCombatComponent::QueueAutoReloadRecovery(bool bResumeHeldFire)
 {
 	AShooterCharacter* Shooter = GetShooterCharacter();
 	if (!Shooter || Shooter->IsDead() || Shooter->IsActorBeingDestroyed())
@@ -1065,6 +1181,7 @@ void UShooterCombatComponent::RequestAutoReloadRecovery()
 	}
 
 	bAutoReloadRecoveryPending = true;
+	bAutoReloadRecoveryResumesFire |= bResumeHeldFire && bFireInputHeld;
 	UWorld* World = GetWorld();
 	if (World && !World->GetTimerManager().TimerExists(AutoReloadRecoveryTimerHandle))
 	{
@@ -1095,6 +1212,7 @@ void UShooterCombatComponent::TryRecoverAutoReload()
 	if (Weapon->GetCurrentAmmo() != 0 || !Weapon->CanReload() || bIsReloading)
 	{
 		bAutoReloadRecoveryPending = false;
+		bAutoReloadRecoveryResumesFire = false;
 		return;
 	}
 
@@ -1103,12 +1221,14 @@ void UShooterCombatComponent::TryRecoverAutoReload()
 		|| !Shooter->CanStartAction(EShooterActionLock::Reload))
 	{
 		// 일시 차단은 반복 타이머로 감시하지 않는다. Possess/장착/잠금/슈트 전환의
-		// 완료 경계가 같은 현재 상태를 다시 평가하므로 대기 중 공격은 재생하지 않는다.
+		// 완료 경계에서 같은 무기와 최신 입력을 다시 확인한다.
 		return;
 	}
 
+	const bool bResumeHeldFire = bAutoReloadRecoveryResumesFire;
 	bAutoReloadRecoveryPending = false;
-	HandleAutoReloadRequested();
+	bAutoReloadRecoveryResumesFire = false;
+	StartAutoReload(bResumeHeldFire);
 }
 
 void UShooterCombatComponent::ResetAutoReloadRecovery()
@@ -1120,6 +1240,7 @@ void UShooterCombatComponent::ResetAutoReloadRecovery()
 	AutoReloadRecoveryWeapon.Reset();
 	AutoReloadRecoveryEquipGeneration = 0;
 	bAutoReloadRecoveryPending = false;
+	bAutoReloadRecoveryResumesFire = false;
 	AutoReloadInterruptionCount = 0;
 	bAutoReloadRecoveryBlocked = false;
 }
@@ -1462,6 +1583,14 @@ void UShooterCombatComponent::CancelReloadInternal()
 	ShooterCharacter->RefreshMovementState();
 }
 
+bool UShooterCombatComponent::CanStartFireAfterReload(const AShooterCharacter& Shooter,
+	const ARangedWeaponBase* Weapon, uint32 EquipGeneration) const
+{
+	return IsValid(Weapon) && Shooter.CurrentWeapon == Weapon && Shooter.GetEquipActionGeneration() == EquipGeneration
+		&& Weapon->IsAutomaticFire() && !Weapon->HasFixedBurst() && !Weapon->IsAttacking()
+		&& CanFireInCurrentState() && Weapon->CanAttack();
+}
+
 void UShooterCombatComponent::FinishReloadInternal()
 {
 	AShooterCharacter* ShooterCharacter = GetShooterCharacter();
@@ -1481,10 +1610,18 @@ void UShooterCombatComponent::FinishReloadInternal()
 	}
 	if (ActiveReloadWeapon.Get() != ShooterCharacter->CurrentWeapon
 		|| ActiveReloadEquipGeneration != ShooterCharacter->GetEquipActionGeneration()
-		|| ShooterCharacter->IsWeaponEquipInputBlocked()) return;
+		|| ShooterCharacter->IsWeaponEquipInputBlocked())
+	{
+		return;
+	}
 
 	OUTLIER_LOG(Shooter, LogTemp, Log, TEXT("Reload End"));
-	if (ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(ShooterCharacter->CurrentWeapon))
+	const bool bResumeHeldFire = bResumeFireAfterReload;
+	const bool bReservedFire = bReloadFireReserved;
+	const bool bReservedFireHeld = bReloadFireHeld;
+	const uint32 EquipGeneration = ActiveReloadEquipGeneration;
+	ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(ShooterCharacter->CurrentWeapon);
+	if (RangedWeapon)
 	{
 		if (RangedWeapon->IsReloading())
 		{
@@ -1494,7 +1631,10 @@ void UShooterCombatComponent::FinishReloadInternal()
 		}
 	}
 
-	if (ShooterCharacter->MovementAudioSubsystem) ShooterCharacter->MovementAudioSubsystem->StopAnimationAudioLoops(ShooterCharacter);
+	if (ShooterCharacter->MovementAudioSubsystem)
+	{
+		ShooterCharacter->MovementAudioSubsystem->StopAnimationAudioLoops(ShooterCharacter);
+	}
 	bIsReloading = false;
 	++ReloadActionSerial;
 	SendReloadFinished();
@@ -1504,6 +1644,19 @@ void UShooterCombatComponent::FinishReloadInternal()
 	RestoreAimIfRequested();
 	ShooterCharacter->RefreshMovementState();
 	ShooterCharacter->ForceNetUpdate();
+
+	// 장전 요청을 먼저 소비한 뒤, 이전 연사와 새 예약을 같은 발사 시작 경로로 처리한다.
+	const bool bShouldFire = bReservedFire || (bResumeHeldFire && bFireInputHeld);
+	if (bShouldFire && CanStartFireAfterReload(*ShooterCharacter, RangedWeapon, EquipGeneration))
+	{
+		StartAttackInternal();
+		if (bReservedFire && !bReservedFireHeld && IsValid(RangedWeapon)
+			&& RangedWeapon == ShooterCharacter->CurrentWeapon && RangedWeapon->IsAttacking())
+		{
+			// 짧은 클릭의 첫 발 쿨다운은 보존하고 이번 발사에서 만든 연사만 닫는다.
+			RangedWeapon->ReleaseAttack();
+		}
+	}
 }
 
 void UShooterCombatComponent::OnRep_IsReloading()
@@ -1899,8 +2052,15 @@ void UShooterCombatComponent::HandleWeaponReuseCooldownTagChanged(
 
 void UShooterCombatComponent::ClearInputIntent()
 {
-	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(OverchargeFireRecoveryTimerHandle);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(OverchargeFireRecoveryTimerHandle);
+	}
 	bFireInputHeld = false;
+	bResumeFireAfterReload = false;
+	bReloadFireReserved = false;
+	bReloadFireHeld = false;
+	bAutoReloadRecoveryResumesFire = false;
 	CancelPendingSprintExitFire();
 	bWantsToAim = false;
 	bWantsToFire = false;
