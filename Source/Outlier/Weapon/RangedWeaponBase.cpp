@@ -150,11 +150,13 @@ namespace
 	}
 	EOutlierAdaptationDamageCategory ResolveAdaptationDamageCategory(
 		const ACharacter* WeaponOwner,
-		EWeaponType WeaponType)
+		const ARangedWeaponBase& Weapon)
 	{
-		if (Cast<APartnerCharacter>(WeaponOwner))
+		if (const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
 		{
-			return EOutlierAdaptationDamageCategory::Gun;
+			return Partner->GetLaserWeapon() == &Weapon
+				? EOutlierAdaptationDamageCategory::PartnerLaser
+				: EOutlierAdaptationDamageCategory::Gun;
 		}
 
 		if (const AAutoTurret* Turret = Cast<AAutoTurret>(WeaponOwner))
@@ -173,7 +175,7 @@ namespace
 
 		if (Cast<AShooterCharacter>(WeaponOwner))
 		{
-			return WeaponType == EWeaponType::Pistol
+			return Weapon.GetWeaponType() == EWeaponType::Pistol
 				? EOutlierAdaptationDamageCategory::Pistol
 				: EOutlierAdaptationDamageCategory::Gun;
 		}
@@ -1043,7 +1045,7 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 			DamageRequest.DamageTag = OutlierGameplayTags::Damage::Ranged();
 			DamageRequest.AdaptationDamageCategory = ResolveAdaptationDamageCategory(
 				OwnerCharacter,
-				WeaponType);
+				*this);
 			// 서버 명중 판정에 사용한 유효 사거리가 피해와 스턴에 공통으로 적용된다.
 			DamageRequest.StunDurationSeconds = StunDurationSeconds;
 			DamageRequest.HitResult = ResolvedDamageHit;
