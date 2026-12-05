@@ -3055,7 +3055,11 @@ bool URoomCombatSubsystem::TryStartInitialDetectionForPlayers(
 	};
 	const bool bSuitAcquired = PairState->IsPairSuitAcquired();
 	const bool bHasJoinBarrier = HasJoinBarrier();
-	const bool bRequiresSameRoom = bSuitAcquired && bHasJoinBarrier;
+	// Level01의 첫 감지 전투는 슈트 획득 전에도 입구를 봉쇄한다.
+	static const FName Level01RoomName(TEXT("Room.Level01"));
+	const bool bAllowPreSuitJoin = RoomTag.GetTagName() == Level01RoomName && JoinRoomTag == RoomTag
+		&& Runtime->CurrentCombatPhaseIndex == 0;
+	const bool bRequiresSameRoom = bHasJoinBarrier && (bSuitAcquired || bAllowPreSuitJoin);
 	AFirstPersonCharacter* MovingPlayer = bRequiresSameRoom && ShooterRoom != PartnerRoom ? OtherPlayer : nullptr;
 	// 이동이 없어도 두 내부 방의 수명은 보존한다. 준비/시작 콜백 중 재등록한 방을
 	// 이전 합류의 근거로 재사용하지 않으며, 위치는 완료 직전에 다시 확인한다.
@@ -3112,8 +3116,7 @@ bool URoomCombatSubsystem::TryStartInitialDetectionForPlayers(
 	};
 	auto ArePlayersJoined = [this, WeakShooter, WeakPartner, WeakRoom, bRequiresSameRoom, IsJoinRoomCurrent]()
 	{
-		// 슈트 전/차단막 없는 방은 이동 생략이 정상이다. 이때 상대의 합류를 요구하면
-		// 전투가 영구 대기하므로 기준 플레이어와 준비 수명만 확인해 진행한다.
+		// 강제 합류 대상이 아니면 기준 플레이어와 준비 수명만 확인해 진행한다.
 		return IsJoinRoomCurrent() && (!bRequiresSameRoom
 			|| (IsPlayerInsideRoom(WeakShooter.Get(), WeakRoom.Get()) && IsPlayerInsideRoom(WeakPartner.Get(), WeakRoom.Get())));
 	};

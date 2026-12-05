@@ -54,7 +54,7 @@ namespace
 		TArray<AEnemyBase*> Enemies;
 		int32 TeleportCalls = 0;
 
-		explicit FGroupJoinWorld(UClass* ShooterClass)
+		explicit FGroupJoinWorld(UClass* ShooterClass, FGameplayTag DetectionRoom = JoinA.GetTag())
 		{
 			World = UWorld::CreateWorld(EWorldType::Game, false,
 				MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("GroupJoinTest")));
@@ -74,7 +74,8 @@ namespace
 			AddRoom(JoinOutside, 9000);
 			AddRoom(JoinPrefix, 12000);
 			AddRoom(JoinLevel, 15000);
-			for (FGameplayTag Tag : {JoinA.GetTag(), JoinC.GetTag()})
+			if (DetectionRoom != JoinA) AddRoom(DetectionRoom, 18000);
+			for (FGameplayTag Tag : {DetectionRoom, JoinC.GetTag()})
 			{
 				AEnemyBase* Enemy = World->SpawnActor<AEnemyBase>();
 				Enemy->SetActorLocation(FVector(-10000, 0, 0));
@@ -533,6 +534,46 @@ bool FRoomGroupJoinConditionsTest::RunTest(const FString& Parameters)
 				}
 			}
 		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoomGroupJoinLevel01RestartTest, "Outlier.Room.GroupJoin.Level01Phase0AfterRestart",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoomGroupJoinLevel01RestartTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	UClass* Class = LoadJoinShooter();
+	if (!TestNotNull(TEXT("Concrete Shooter"), Class)) return false;
+	const FGameplayTag Level01 = FGameplayTag::RequestGameplayTag(FName(TEXT("Room.Level01")));
+	for (bool bShooterEntersFirst : {false, true})
+	{
+		AddInfo(bShooterEntersFirst ? TEXT("Shooter enters first") : TEXT("Partner enters first"));
+		FGroupJoinWorld Fixture(Class, Level01);
+		AFirstPersonCharacter* Anchor = bShooterEntersFirst
+			? static_cast<AFirstPersonCharacter*>(Fixture.Shooter) : Fixture.Partner;
+		AFirstPersonCharacter* Other = bShooterEntersFirst
+			? static_cast<AFirstPersonCharacter*>(Fixture.Partner) : Fixture.Shooter;
+		Fixture.Place(Anchor, Level01, FVector(-150, 0, 0));
+		Fixture.Place(Other, Level01, FVector(150, 0, 0));
+		TestTrue(TEXT("Level01 was in combat before the restart"), Fixture.StartAndCompleteJoin(Level01));
+
+		// 이전 전투를 리셋하고 슈트 미획득 체크포인트에서 두 명이 방 밖에 복원된 상태를 구성한다.
+		Fixture.Place(Anchor, JoinOutside, FVector(-150, 0, 0));
+		Fixture.Place(Other, JoinOutside, FVector(150, 0, 0));
+		Fixture.Reset();
+		Fixture.PairState->SetAcquiredSuit(false);
+		TestEqual(TEXT("Restart returns to Phase 0"), Fixture.Combat->GetCurrentCombatPhaseIndex(Level01), 0);
+		Fixture.Place(Anchor, Level01, FVector(-150, 0, 0));
+		TestFalse(TEXT("Combat waits for the asynchronous join"), Fixture.Combat->TryStartInitialDetectionForPlayers(Level01));
+		TestFalse(TEXT("Exit remains open until the other player joins"), Fixture.Barriers[Level01]->IsBlocked());
+		Fixture.CompleteQueries();
+		TestEqual(TEXT("Only the player outside is moved"), Fixture.TeleportCalls, 1);
+		TestEqual(TEXT("Moving player reaches Level01"), Other->GetCurrentRoomTag(), Level01);
+		TestTrue(TEXT("Moving player is fully inside Level01"), ContainsJoinCapsule(Fixture.Rooms[Level01], Other));
+		TestEqual(TEXT("Phase 0 starts after the join"), Fixture.Combat->GetRoomState(Level01), ERoomCombatState::Combat);
+		TestTrue(TEXT("Exit closes after the join"), Fixture.Barriers[Level01]->IsBlocked());
 	}
 	return true;
 }
