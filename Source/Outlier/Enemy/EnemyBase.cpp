@@ -107,6 +107,7 @@ namespace
 		switch (DamageCategory)
 		{
 		case EOutlierAdaptationDamageCategory::Gun:
+		case EOutlierAdaptationDamageCategory::PartnerLaser:
 			return EEnemyFinalKillCategory::Gun;
 		case EOutlierAdaptationDamageCategory::NonGun:
 		case EOutlierAdaptationDamageCategory::Pistol:
@@ -115,6 +116,12 @@ namespace
 		default:
 			return EEnemyFinalKillCategory::Ignore;
 		}
+	}
+
+	bool CanBreakAdaptationShieldOnHit(EOutlierAdaptationDamageCategory DamageCategory)
+	{
+		return DamageCategory == EOutlierAdaptationDamageCategory::Pistol
+			|| DamageCategory == EOutlierAdaptationDamageCategory::PartnerLaser;
 	}
 
 	// 공격한 플레이어에게만 명중/처치 확인음을 2D로 들려준다. 빙의 드론 공격도 Partner 컨트롤러로 판정된다.
@@ -5876,7 +5883,7 @@ float AEnemyBase::ReceiveOutlierDamage(const FOutlierDamageRequest& Request)
 		HitMultiplier = GetWeakPointDamageMultiplier(HitComponent);
 	}
 	const bool bAdaptationGunDamage =
-		Request.AdaptationDamageCategory == EOutlierAdaptationDamageCategory::Gun
+		ResolveFinalKillCategory(Request.AdaptationDamageCategory) == EEnemyFinalKillCategory::Gun
 		&& HasEnemyTrait(OutlierGameplayTags::Enemy::Adaptation::Target());
 	if (bAdaptationGunDamage)
 	{
@@ -5937,6 +5944,11 @@ float AEnemyBase::ReceiveOutlierDamage(const FOutlierDamageRequest& Request)
 		// 비치명타의 자격이 나중의 스크립트 사망이나 수명 종료에 재사용되지 않게 한다.
 		LastAcceptedStealthSession.Reset();
 		LastAcceptedDirectShooter.Reset();
+		if (LastAcceptedAdaptationDamageCategory == EOutlierAdaptationDamageCategory::PartnerLaser)
+		{
+			// 이번 명중의 파괴 자격은 현재 피해 요청에만 남긴다.
+			LastAcceptedAdaptationDamageCategory = EOutlierAdaptationDamageCategory::Gun;
+		}
 	}
 	const float AppliedDamage = bDamageApplied ? FinalDamage : 0.0f;
 	if (bAdaptationGunDamage)
@@ -5958,18 +5970,18 @@ float AEnemyBase::ReceiveOutlierDamage(const FOutlierDamageRequest& Request)
 
 	if (AppliedDamage > 0.0f
 		&& !IsDead()
-		&& Request.AdaptationDamageCategory == EOutlierAdaptationDamageCategory::Pistol)
+		&& CanBreakAdaptationShieldOnHit(Request.AdaptationDamageCategory))
 	{
 		FEnemyAdaptationUpdateResult AdaptationResult;
 		if (UEnemyAdaptationSubsystem* AdaptationSubsystem = GetEnemyAdaptationSubsystem();
-			AdaptationSubsystem && AdaptationSubsystem->ReportPistolHit(
+			AdaptationSubsystem && AdaptationSubsystem->ReportShieldBreakingHit(
 				this,
 				GetCombatGameplayGeneration(),
 				PoolLeaseSerial,
 				false,
 				AdaptationResult))
 		{
-			// 이 권총 명중은 이미 내성 파괴로 소비됐다. 이후 별도 사망 원인으로 재사용하지 않는다.
+			// 내성 파괴에 사용한 명중은 이후 별도 사망 원인으로 재사용하지 않는다.
 			LastAcceptedAdaptationDamageCategory = EOutlierAdaptationDamageCategory::Ignore;
 		}
 	}
@@ -8973,15 +8985,15 @@ void AEnemyBase::ReportFinalAdaptationResult()
 	}
 
 	FEnemyAdaptationUpdateResult Result;
-	if (LastAcceptedAdaptationDamageCategory == EOutlierAdaptationDamageCategory::Pistol
-		&& AdaptationSubsystem->ReportPistolHit(
+	if (CanBreakAdaptationShieldOnHit(LastAcceptedAdaptationDamageCategory)
+		&& AdaptationSubsystem->ReportShieldBreakingHit(
 			this,
 			GetCombatGameplayGeneration(),
 			PoolLeaseSerial,
 			true,
 			Result))
 	{
-		// Stack 8 이상 권총 치명타는 명중 파괴가 최종 처리이며 NonGun 처치를 중복 적용하지 않는다.
+		// 치명 명중으로 내성을 파괴한 경우 같은 공격을 일반 처치로 다시 집계하지 않는다.
 		return;
 	}
 

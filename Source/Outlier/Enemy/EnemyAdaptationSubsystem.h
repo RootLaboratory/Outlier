@@ -49,7 +49,7 @@ public:
 
 	// 권총은 실제 내성 단계에서 처치 없이도 방어막을 파괴한다. 치명타 경로는
 	// bConsumeDefeat를 함께 넘겨 같은 수명의 처치 보고가 다시 Stack을 바꾸지 않게 한다.
-	bool ReportPistolHit(
+	bool ReportShieldBreakingHit(
 		AEnemyBase* Enemy,
 		int32 GameplayGeneration,
 		int32 PoolLeaseSerial,

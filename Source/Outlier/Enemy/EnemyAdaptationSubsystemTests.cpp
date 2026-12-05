@@ -697,7 +697,7 @@ bool FEnemyAdaptationStackStateTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Preview stack can be restored for pistol test"),
 		Adaptation->SetGunAdaptationStack(7));
 	TestFalse(TEXT("Pistol hit does not break the preview shield"),
-		Adaptation->ReportPistolHit(PreviewPistolEnemy, 0, 0, false, Result));
+		Adaptation->ReportShieldBreakingHit(PreviewPistolEnemy, 0, 0, false, Result));
 	TestEqual(TEXT("Preview pistol hit keeps stack 7"),
 		Adaptation->GetCurrentGunAdaptationStack(), 7);
 	TestTrue(TEXT("Preview pistol kill follows the normal NonGun rule"),
@@ -711,7 +711,7 @@ bool FEnemyAdaptationStackStateTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Resistance stack can be restored for pistol hit"),
 			Adaptation->SetGunAdaptationStack(BreakCase.Key));
 		TestTrue(TEXT("Pistol hit immediately breaks active resistance"),
-			Adaptation->ReportPistolHit(PistolBreakEnemy, 0, 0, false, Result));
+			Adaptation->ReportShieldBreakingHit(PistolBreakEnemy, 0, 0, false, Result));
 		TestEqual(TEXT("Pistol break resets the stack"), Result.CurrentStack, 0);
 		TestTrue(TEXT("Pistol hit reports an adaptation break"),
 			Result.bAdaptationBroken);
@@ -727,7 +727,7 @@ bool FEnemyAdaptationStackStateTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Resistance stack can be restored for lethal pistol hit"),
 		Adaptation->SetGunAdaptationStack(8));
 	TestTrue(TEXT("Lethal pistol hit breaks resistance and consumes the defeat"),
-		Adaptation->ReportPistolHit(LethalPistolEnemy, 0, 0, true, Result));
+		Adaptation->ReportShieldBreakingHit(LethalPistolEnemy, 0, 0, true, Result));
 	TestFalse(TEXT("Lethal pistol hit cannot report a second NonGun defeat"),
 		Report(LethalPistolEnemy, EEnemyFinalKillCategory::NonGun, Result));
 
@@ -983,6 +983,72 @@ bool FEnemyAdaptationGenerationDamageTest::RunTest(const FString& Parameters)
 		}
 		PreviousGenerationEnemy = SpawnTarget(false);
 	}
+	FOutlierDamageRequest LaserDamageRequest;
+	LaserDamageRequest.DamageAmount = 20.0f;
+	LaserDamageRequest.DamageTag = OutlierGameplayTags::Damage::Ranged();
+	LaserDamageRequest.AdaptationDamageCategory = EOutlierAdaptationDamageCategory::PartnerLaser;
+	LaserDamageRequest.StunDurationSeconds = 2.0f;
+	AEnemyBase* PreviewLaserEnemy = SpawnTarget(false);
+	if (TestNotNull(TEXT("Preview laser target is spawned"), PreviewLaserEnemy))
+	{
+		TestTrue(TEXT("Preview laser target initializes vitality"),
+			PreviewLaserEnemy->GetOutlierAbilitySystemComponent()->InitializeVitalityToSelf(30.0f));
+		TestTrue(TEXT("Stack can be restored for preview laser"), Adaptation->SetGunAdaptationStack(7));
+		UpdateCount = 0;
+		TestEqual(TEXT("Preview laser hit applies full damage"),
+			PreviewLaserEnemy->ReceiveOutlierDamage(LaserDamageRequest), 20.0f);
+		TestEqual(TEXT("Preview laser hit keeps stack 7"), Adaptation->GetCurrentGunAdaptationStack(), 7);
+		TestEqual(TEXT("Preview laser hit emits no adaptation update"), UpdateCount, 0);
+		PreviewLaserEnemy->ReceiveOutlierDamage(LaserDamageRequest);
+		TestTrue(TEXT("Preview laser follow-up kills its target"), PreviewLaserEnemy->IsDead());
+		TestEqual(TEXT("Preview laser kill counts as a gun kill"), Adaptation->GetCurrentGunAdaptationStack(), 8);
+		TestFalse(TEXT("Preview laser kill does not break resistance"), LastUpdate.bAdaptationBroken);
+	}
+
+	const TArray<TPair<int32, float>> LaserResistanceCases = {{8, 18.0f}, {9, 16.0f}, {10, 10.0f}};
+	for (const TPair<int32, float>& ResistanceCase : LaserResistanceCases)
+	{
+		for (const float Vitality : {100.0f, 5.0f})
+		{
+			AEnemyBase* LaserEnemy = SpawnTarget(false);
+			if (!TestNotNull(TEXT("Resistance laser target is spawned"), LaserEnemy))
+			{
+				continue;
+			}
+			TestTrue(TEXT("Resistance laser target initializes vitality"),
+				LaserEnemy->GetOutlierAbilitySystemComponent()->InitializeVitalityToSelf(Vitality));
+			TestTrue(TEXT("Stack can be restored for laser damage"),
+				Adaptation->SetGunAdaptationStack(ResistanceCase.Key));
+			UpdateCount = 0;
+			LastUpdate = FEnemyAdaptationUpdateResult();
+			TestEqual(TEXT("Breaking laser hit uses the pre-break gun multiplier"),
+				LaserEnemy->ReceiveOutlierDamage(LaserDamageRequest), ResistanceCase.Value);
+			TestEqual(TEXT("Both lethal and nonlethal laser hits break resistance"),
+				Adaptation->GetCurrentGunAdaptationStack(), 0);
+			TestEqual(TEXT("Laser target death matches the configured vitality"),
+				LaserEnemy->IsDead(), Vitality < ResistanceCase.Value);
+			TestTrue(TEXT("Laser emits a shield break"), LastUpdate.bAdaptationBroken);
+			TestEqual(TEXT("Laser emits exactly one adaptation update"), UpdateCount, 1);
+			TestEqual(TEXT("Laser break uses the pre-break stage"),
+				LastUpdate.PreviousStack, ResistanceCase.Key);
+			if (!LaserEnemy->IsDead())
+			{
+				TestTrue(TEXT("Surviving laser target receives the normal hit stun"), HasStun(LaserEnemy));
+			}
+		}
+	}
+
+	TestTrue(TEXT("Stack can be restored for a zero-damage laser request"),
+		Adaptation->SetGunAdaptationStack(8));
+	FOutlierDamageRequest ZeroLaserDamageRequest = LaserDamageRequest;
+	ZeroLaserDamageRequest.DamageAmount = 0.0f;
+	if (AEnemyBase* LaserEnemy = SpawnTarget(false))
+	{
+		LaserEnemy->ReceiveOutlierDamage(ZeroLaserDamageRequest);
+		TestEqual(TEXT("Zero-damage laser request does not break resistance"),
+			Adaptation->GetCurrentGunAdaptationStack(), 8);
+	}
+
 	Adaptation->OnAdaptationUpdated.Remove(UpdateHandle);
 	GEngine->ShutdownWorldNetDriver(World);
 	World->DestroyWorld(true);
