@@ -1419,18 +1419,39 @@ bool AOutlierGameMode::CommitCombatPhaseCheckpoint(
 	AShooterCharacter* Shooter = ShooterPS ? ShooterPS->GetShooterCharacter() : nullptr;
 	APartnerCharacter* Partner = PartnerPS ? PartnerPS->GetPartnerCharacter() : nullptr;
 	const UOutlierArenaSubsystem* Arena = World ? World->GetSubsystem<UOutlierArenaSubsystem>() : nullptr;
-	if (!HasAuthority() || !RoomTag.IsValid() || !Saves || !Saves->HasValidStableIds()
-		|| GameOverActivePairs.Contains(ActiveMatchPairId)
-		|| !Arena || bArenaReloadInProgress || ActiveMatchPairId == INDEX_NONE
-		|| GameplayGeneration != static_cast<int32>(Arena->GetGameplayGeneration())
-		|| !IsValid(Shooter) || !IsValid(Partner) || Shooter->IsDead()
-		|| !ShooterController || ShooterController->GetPawn() != Shooter
-		|| !PartnerController || PartnerController->GetPawn() != Partner
-		|| (bEncounterCleared && !Saves->HasWorldProgress(
-			EOutlierWorldProgressType::CompletedEncounter, RoomTag.GetTagName())))
+	const TCHAR* FailureReason = GetCombatPhaseCompletionBlockReason();
+	if (!FailureReason)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[Checkpoint] Phase save preflight failed Room=%s NextPhase=%d"),
-			*RoomTag.ToString(), NextPhaseIndex);
+		if (!HasAuthority() || !RoomTag.IsValid() || !Saves || !Arena || ActiveMatchPairId == INDEX_NONE)
+		{
+			FailureReason = TEXT("Invalid checkpoint context");
+		}
+		else if (!Saves->HasValidStableIds())
+		{
+			FailureReason = TEXT("Invalid stable IDs");
+		}
+		else if (GameplayGeneration != static_cast<int32>(Arena->GetGameplayGeneration()))
+		{
+			FailureReason = TEXT("Gameplay generation mismatch");
+		}
+		else if (!IsValid(Shooter) || Shooter->IsDead() || !ShooterController || ShooterController->GetPawn() != Shooter)
+		{
+			FailureReason = TEXT("Shooter is not ready");
+		}
+		else if (!IsValid(Partner) || !PartnerController || PartnerController->GetPawn() != Partner)
+		{
+			FailureReason = TEXT("Partner is not ready");
+		}
+		else if (bEncounterCleared && !Saves->HasWorldProgress(
+			EOutlierWorldProgressType::CompletedEncounter, RoomTag.GetTagName()))
+		{
+			FailureReason = TEXT("Encounter completion is missing");
+		}
+	}
+	if (FailureReason)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Checkpoint] Phase save preflight failed Room=%s NextPhase=%d Generation=%d Reason=%s"),
+			*RoomTag.ToString(), NextPhaseIndex, GameplayGeneration, FailureReason);
 		return false;
 	}
 
@@ -1481,6 +1502,20 @@ bool AOutlierGameMode::CommitCombatPhaseCheckpoint(
 		return false;
 	}
 	return true;
+}
+
+const TCHAR* AOutlierGameMode::GetCombatPhaseCompletionBlockReason() const
+{
+	// 사망 등록은 월드 정지보다 먼저 시작하고, 리로드 상태는 양쪽 배치 해제 응답까지 유지한다.
+	if (GameOverActivePairs.Contains(ActiveMatchPairId))
+	{
+		return TEXT("Pair game over");
+	}
+	if (bPendingInitialSaveRestore || bArenaReloadInProgress)
+	{
+		return TEXT("Arena recovery in progress");
+	}
+	return nullptr;
 }
 
 bool AOutlierGameMode::IsPairGameplayReady() const

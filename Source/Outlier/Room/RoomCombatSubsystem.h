@@ -525,7 +525,8 @@ private:
 		FRoomCombatPendingSpawn& SpawnRequest,
 		const TArray<ARoomCombatSpawnPoint*>& EligibleSpawnPoints);
 	bool FinishCombatWithCleanup(ARoomVolume* RoomVolume, int32 GameplayGeneration, bool bFinishRoom);
-	void CompleteCurrentPhase(FGameplayTag RoomTag, bool bCancelRemainingWaves, bool bFinishRoom = false);
+	bool IsPhaseCompletionBlocked(FGameplayTag RoomTag, int32 PhaseIndex, int32 GameplayGeneration, const TCHAR* Source) const;
+	void CompleteCurrentPhase(FGameplayTag RoomTag, const TCHAR* Source, bool bCancelRemainingWaves, bool bFinishRoom = false);
 	void BeginPhaseDelay(FGameplayTag RoomTag, FRoomCombatRuntime& Runtime);
 	void CompletePhaseDelay(FGameplayTag RoomTag, FGuid RegistrationId, int32 Generation, int32 PhaseIndex);
 	void StartAutomaticPhase(FGameplayTag RoomTag);

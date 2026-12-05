@@ -127,6 +127,7 @@ public:
 		bool bEncounterCleared, int32 GameplayGeneration);
 	// 레벨 로드뿐 아니라 현재 페어의 Possess/재접속 대기까지 끝난 서버 준비 상태다.
 	bool IsPairGameplayReady() const;
+	const TCHAR* GetCombatPhaseCompletionBlockReason() const;
 	bool IsGameplayReloadInProgress(uint32 Generation) const
 	{
 		return bArenaReloadInProgress && Generation != 0 && Generation == PendingGameplayGeneration;
@@ -272,6 +273,7 @@ private:
 	friend class FPresentationProtectionIntroPossessionTest;
 	friend class FElevatorCheckpointIntegrationTest;
 	friend class FRoomCheckpointSaveIntegrationTest;
+	friend class FRoomPhaseRecoveryTest;
 	friend class FOutlierPresetGuideLifecycleTest;
 	void TryStartDirectPairTest();
 	bool ResolveDirectPairTestSpawns(FTransform& ShooterSpawn, FTransform& PartnerSpawn) const;

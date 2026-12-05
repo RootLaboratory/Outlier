@@ -355,6 +355,8 @@ bool FRoomCheckpointSaveIntegrationTest::RunTest(const FString& Parameters)
 	Checkpoint->CheckpointId = TEXT("Cleanup.After");
 	Checkpoint->bCheckpointIdRegistered = Saves->RegisterCheckpointId(Checkpoint->CheckpointId, Checkpoint);
 	Checkpoint->bActivationConditionSatisfied = true;
+	// 아래 사전 검사는 양쪽 플레이어가 모두 통과해야 하는 체크포인트를 사용한다.
+	Checkpoint->bRequireBothPlayers = true;
 	Checkpoint->bShooterPassed = Checkpoint->bPartnerPassed = true;
 	Checkpoint->OverlappingPairId = 0;
 	Checkpoint->CommitController = ShooterPC;
