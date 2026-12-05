@@ -5,6 +5,8 @@
 #include "Drone/Partner/PartnerPlayerController.h"
 #include "Drone/Partner/PartnerSurvivalDataRow.h"
 #include "Drone/Partner/PartnerVitalityComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
@@ -192,11 +194,19 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	// RangedWeaponBase는 abstract다. 공격 구현을 그대로 상속하는 구체 native 권총을 사용한다.
 	ARangedWeaponBase* Weapon = World->SpawnActor<ATuto_Pistol>();
 	if (!TestNotNull(TEXT("Native ranged weapon exists"), Weapon)) return false;
-	// 실제 서버 발사/탄약 경로를 쓰되 에셋 장착과 이펙트 설정은 생략한다.
-	// 아래 세 발은 총구 에셋이 없어 FP 연출 진단을 남긴다. 이 진단만 예상하고,
-	// 상태/탄약 검증 실패와 다른 오류는 그대로 테스트 실패로 처리한다.
+	UClass* PistolClass = LoadClass<ARangedWeaponBase>(nullptr,
+		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerGun.BP_PartnerGun_C"));
+	if (!TestNotNull(TEXT("Partner Pistol Blueprint resolves"), PistolClass))
+	{
+		return false;
+	}
+	const ARangedWeaponBase* PistolDefaults = PistolClass->GetDefaultObject<ARangedWeaponBase>();
+	USkeletalMesh* PistolMesh = PistolDefaults->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset();
+	USkeletalMeshComponent* PistolMuzzle = Weapon->GetThirdPersonWeaponMesh();
+	PistolMuzzle->SetSkeletalMeshAsset(PistolMesh);
+	// 서버 발사를 위해 3인칭 총구만 준비한다. 1인칭 총구가 없는 연출 진단은 검증 범위에서 제외한다.
 	AddExpectedError(TEXT("[PartnerWeaponVFX][FP] Failed: no valid muzzle transform."),
-		EAutomationExpectedErrorFlags::Contains, 3, false);
+		EAutomationExpectedErrorFlags::Contains, 4, false);
 	Weapon->WeaponOwner = Partner;
 	Weapon->bIsEquipped = true;
 	Weapon->MagazineSize = 5;
@@ -307,10 +317,50 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 
 	Partner->ResetAccelerateInput();
 	const int32 AmmoBeforeExplicitRequest = Weapon->GetCurrentAmmo();
+	const FRotator Aim(-10.0f, 35.0f, 0.0f);
+	Controller->SetControlRotation(Aim);
+	const FVector ViewPoint = Partner->GetFirstPersonCameraComponent()->GetComponentLocation();
 	Partner->StartWeaponAttack();
 	TestEqual(TEXT("Explicit Ability/BP attack remains usable without a physical key Press"),
 		Weapon->GetCurrentAmmo(), AmmoBeforeExplicitRequest - 1);
+	TestTrue(TEXT("Pistol starts at the Partner camera and aims along server Pitch and Yaw"),
+		Weapon->LastResolvedShot.Start.Equals(ViewPoint, 0.1)
+		&& Weapon->LastResolvedShot.BaseDirection.Equals(Aim.Vector(), 0.001));
 	Partner->StopWeaponAttack();
+
+	Tick(0.3f);
+	const int32 AmmoBeforeMissingMuzzle = Weapon->GetCurrentAmmo();
+	const uint32 ShotBeforeMissingMuzzle = Weapon->LastResolvedShot.ShotId;
+	PistolMuzzle->SetSkeletalMeshAsset(nullptr);
+	Partner->StartWeaponAttack();
+	TestEqual(TEXT("Missing server muzzle consumes no pistol ammo"), Weapon->GetCurrentAmmo(), AmmoBeforeMissingMuzzle);
+	TestEqual(TEXT("Missing server muzzle publishes no shot"), Weapon->LastResolvedShot.ShotId, ShotBeforeMissingMuzzle);
+	Partner->StopWeaponAttack();
+	PistolMuzzle->SetSkeletalMeshAsset(PistolMesh);
+
+	// 시점 탄도 밖의 벽을 총구 전방에 둔다. 총구에서 탄착점으로 가는 경로만 벽에 막힌다.
+	Controller->SetControlRotation(FRotator::ZeroRotator);
+	const FVector CameraStart = Partner->GetFirstPersonCameraComponent()->GetComponentLocation();
+	const FVector MuzzleStart = CameraStart + FVector(30.0, 100.0, 0.0);
+	const FVector MuzzleOffset = MuzzleStart - PistolMuzzle->GetSocketLocation(Weapon->GetMuzzleSocketName());
+	PistolMuzzle->AddWorldOffset(MuzzleOffset);
+	AActor* Cover = World->SpawnActor<AActor>();
+	UBoxComponent* CoverBox = NewObject<UBoxComponent>(Cover);
+	Cover->SetRootComponent(CoverBox);
+	CoverBox->SetBoxExtent(FVector(5.0, 25.0, 25.0));
+	CoverBox->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	CoverBox->SetCollisionResponseToAllChannels(ECR_Ignore);
+	CoverBox->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	CoverBox->RegisterComponent();
+	Cover->SetActorLocation(MuzzleStart + FVector(40.0, 0.0, 0.0));
+	Partner->StartWeaponAttack();
+	TestTrue(TEXT("Pistol stops at cover that blocks only the muzzle path"),
+		Weapon->LastResolvedShot.bOccluded && Weapon->LastResolvedShot.HitActor == Cover);
+	TestEqual(TEXT("A shot that hits cover consumes one round"), Weapon->GetCurrentAmmo(), AmmoBeforeMissingMuzzle - 1);
+	Partner->StopWeaponAttack();
+	Cover->Destroy();
+	PistolMuzzle->AddWorldOffset(-MuzzleOffset);
+	Tick(0.3f);
 
 	// 실제 레이저 에셋을 장착하고, 차징이 취소되어도 차단된 권총 입력이 살아나지 않는지 확인한다.
 	UClass* LaserClass = LoadClass<ALaserWeapon>(nullptr,
@@ -330,19 +380,12 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	TestNull(TEXT("Partner Laser has no first-person mesh asset"), Laser->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
 	TestNull(TEXT("Partner Laser has no third-person mesh asset"), Laser->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset());
 	TestNull(TEXT("Partner Laser has no shadow mesh asset"), Laser->GetShadowWeaponMesh()->GetSkeletalMeshAsset());
+	PistolMuzzle->SetSkeletalMeshAsset(nullptr);
 	AddExpectedError(TEXT("[TurretDiag][LaserWeapon] MissingSocket"), EAutomationExpectedErrorFlags::Contains, 1, false);
 	TestEqual(TEXT("Laser cannot charge without the equipped Pistol's third-person socket"), Laser->BeginConfiguredCharge(), 0u);
 
-	UClass* PistolClass = LoadClass<ARangedWeaponBase>(nullptr,
-		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerGun.BP_PartnerGun_C"));
-	if (!TestNotNull(TEXT("Partner Pistol Blueprint resolves"), PistolClass))
-	{
-		return false;
-	}
-	const ARangedWeaponBase* PistolDefaults = PistolClass->GetDefaultObject<ARangedWeaponBase>();
-	// 앞선 재부팅 검증에는 에셋이 필요 없지만, 공유 총구 검증에는 실제 Pistol 메시가 필요하다.
 	Weapon->GetFirstPersonWeaponMesh()->SetSkeletalMeshAsset(PistolDefaults->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
-	Weapon->GetThirdPersonWeaponMesh()->SetSkeletalMeshAsset(PistolDefaults->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset());
+	PistolMuzzle->SetSkeletalMeshAsset(PistolMesh);
 	Combat->TryStartLaserCharge();
 	TestTrue(TEXT("Right press starts the equipped laser charge"), Combat->IsLaserCharging());
 	TestFalse(TEXT("Pistol first-person mesh remains visible during laser charge"), Weapon->GetFirstPersonWeaponMesh()->bHiddenInGame);
@@ -358,6 +401,17 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	Partner->StopWeaponAttack();
 	Combat->TryStartLaserCharge();
 	TestTrue(TEXT("Early release does not consume laser reuse cooldown"), Combat->IsLaserCharging());
+	Tick(1.1f);
+	const FRotator LaserReleaseAim(15.0f, -65.0f, 0.0f);
+	Controller->SetControlRotation(LaserReleaseAim);
+	const FVector LaserViewPoint = Partner->GetFirstPersonCameraComponent()->GetComponentLocation();
+	Combat->TryStopLaserCharge();
+	TestTrue(TEXT("Charged laser uses the server camera and aim at release"),
+		Laser->LastResolvedShot.ShotId != 0 && Laser->LastResolvedShot.Start.Equals(LaserViewPoint, 0.1)
+		&& Laser->LastResolvedShot.BaseDirection.Equals(LaserReleaseAim.Vector(), 0.001));
+	Tick(Laser->GetReuseCooldown() + 0.1f);
+	Combat->TryStartLaserCharge();
+	TestTrue(TEXT("A new charge starts after the reuse cooldown"), Combat->IsLaserCharging());
 	Partner->EquipWeapon(nullptr);
 	TestFalse(TEXT("Unequipping the Pistol cancels laser charge"), Combat->IsLaserCharging());
 	TestFalse(TEXT("Unequipping the Pistol clears laser charge presentation"), Laser->IsShowingCharge());

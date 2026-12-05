@@ -387,9 +387,10 @@ bool UOutlierMatchmakingSubsystem::TryContinuePendingMatch(
 			Selection.SaveId = SaveId;
 			Selection.KeyVerifier = Verifier;
 			Selection.bContinue = true;
-			const FString RoomName = ResumeRoomTag.ToString();
-			const bool bStage3 = RoomName == TEXT("Room.Level03") || RoomName.StartsWith(TEXT("Room.Level03."));
-			const bool bStage4 = RoomName == TEXT("Room.Level04") || RoomName.StartsWith(TEXT("Room.Level04."));
+			const FGameplayTag Stage3Room = FGameplayTag::RequestGameplayTag(FName(TEXT("Room.Level03")), false);
+			const FGameplayTag Stage4Room = FGameplayTag::RequestGameplayTag(FName(TEXT("Room.Level04")), false);
+			const bool bStage3 = ResumeRoomTag.MatchesTag(Stage3Room);
+			const bool bStage4 = ResumeRoomTag.MatchesTag(Stage4Room);
 			Selection.ListenResumeStage = bStage4 ? 4 : (bStage3 ? 3 : 0);
 			return true;
 		}

@@ -88,7 +88,7 @@ bool ALaserWeapon::ResolveLaserMuzzle(FName PreferredSocket, USkeletalMeshCompon
 		{
 			return false;
 		}
-		// 소유자 연출은 Pistol의 1인칭 총구, 관측자 연출과 서버 판정은 3인칭 총구를 쓴다.
+		// 소유자 연출은 권총의 1인칭 총구, 관측자 연출과 서버 총구 검증은 3인칭 총구를 쓴다.
 		OutComponent = bFirstPerson ? Pistol->GetFirstPersonWeaponMesh() : Pistol->GetThirdPersonWeaponMesh();
 		OutSocket = Pistol->GetMuzzleSocketName();
 		if (!IsValid(OutComponent) || !OutComponent->GetSkeletalMeshAsset() || !OutComponent->GetSocketByName(OutSocket))
@@ -402,14 +402,43 @@ void ALaserWeapon::UpdateLocalPresentation()
 	}
 	else
 	{
-		// 시작/끝 모두 발사 순간의 서버 결과를 사용하여 머리가 돌아가도 빔 경로가 꺾이지 않는다.
 		const FVector EndPoint = LocalPresentation.EndPoint;
-		const FTransform ShotTransform((EndPoint - LocalPresentation.ShotStart).Rotation(), LocalPresentation.ShotStart);
-		if (!IsValid(BeamComponent)) BeamComponent = CreateEffect(Feedback->WeaponTrail);
-		UpdateEffect(BeamComponent, Feedback->WeaponTrail, ShotTransform, EndPoint, Progress);
+		if (!bHasLocalBeamStart)
+		{
+			if (const APartnerCharacter* Partner = Cast<APartnerCharacter>(WeaponOwner))
+			{
+				USkeletalMeshComponent* MuzzleComponent = nullptr;
+				FName Socket;
+				FTransform Muzzle;
+				// 현재 발사 단계에서 총구가 처음 준비된 위치를 고정한다. 이후에는 시선 회전을 따라가지 않는다.
+				if (ResolveLaserMuzzle(LocalPresentation.MuzzleSocket, MuzzleComponent, Socket, Muzzle,
+					Partner->IsLocallyControlled()))
+				{
+					LocalBeamStart = Muzzle.GetLocation();
+					bHasLocalBeamStart = true;
+				}
+			}
+			else
+			{
+				LocalBeamStart = LocalPresentation.ShotStart;
+				bHasLocalBeamStart = true;
+			}
+		}
+		if (bHasLocalBeamStart)
+		{
+			const FTransform ShotTransform((EndPoint - LocalBeamStart).Rotation(), LocalBeamStart);
+			if (!IsValid(BeamComponent))
+			{
+				BeamComponent = CreateEffect(Feedback->WeaponTrail);
+			}
+			UpdateEffect(BeamComponent, Feedback->WeaponTrail, ShotTransform, EndPoint, Progress);
+		}
 		if (LocalPresentation.bHasImpact)
 		{
-			if (!IsValid(ImpactComponent)) ImpactComponent = CreateEffect(Feedback->ImpactEffect);
+			if (!IsValid(ImpactComponent))
+			{
+				ImpactComponent = CreateEffect(Feedback->ImpactEffect);
+			}
 			const FTransform ImpactTransform(LocalPresentation.ImpactNormal.Rotation(), EndPoint);
 			UpdateEffect(ImpactComponent, Feedback->ImpactEffect, ImpactTransform, EndPoint, Progress, false);
 		}
@@ -418,6 +447,7 @@ void ALaserWeapon::UpdateLocalPresentation()
 
 void ALaserWeapon::ClearLocalEffects()
 {
+	bHasLocalBeamStart = false;
 	for (UNiagaraComponent* Component : { BeamComponent.Get(), ChargeComponent.Get(), ImpactComponent.Get() })
 	{
 		if (IsValid(Component))

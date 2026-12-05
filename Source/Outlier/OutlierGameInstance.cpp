@@ -352,6 +352,24 @@ void UOutlierGameInstance::HandlePostLoadMap(UWorld* LoadedWorld)
 	{
 		return;
 	}
+	if (IsIpListenHostStarting())
+	{
+		FinalizeIpListenHostAfterMapLoad(LoadedWorld);
+		return;
+	}
+
+#if WITH_EDITOR
+	RememberPieListenHost(LoadedWorld);
+#endif
+	if (bPieListenJoinPending)
+	{
+		if (!IsTitleWorld(LoadedWorld) || LoadedWorld->GetNetMode() != NM_Client)
+		{
+			FailPieListenHostRejoin();
+		}
+		// 클라이언트의 컨트롤러와 타이틀 위젯은 맵 로드보다 늦게 생성될 수 있다.
+		return;
+	}
 
 	if (LoadedWorld->GetNetMode() == NM_DedicatedServer)
 	{
@@ -361,10 +379,7 @@ void UOutlierGameInstance::HandlePostLoadMap(UWorld* LoadedWorld)
 
 	if (bTitleReturnPending)
 	{
-		FString DefaultMap;
-		GConfig->GetString(TEXT("/Script/EngineSettings.GameMapsSettings"), TEXT("GameDefaultMap"), DefaultMap, GEngineIni);
-		const FString Destination = FSoftObjectPath(DefaultMap).GetLongPackageName();
-		if (!Destination.IsEmpty() && UWorld::RemovePIEPrefix(LoadedWorld->GetOutermost()->GetName()) == Destination)
+		if (IsTitleWorld(LoadedWorld))
 		{
 			ResetTitleReturn();
 			CompleteArenaReconnectAttempt();
@@ -453,9 +468,25 @@ void UOutlierGameInstance::HandleNetworkFailure(
 	ENetworkFailure::Type FailureType,
 	const FString& ErrorString)
 {
-	(void)ErrorString;
 	if (World && World->GetGameInstance() != this)
 	{
+		return;
+	}
+	if (World && IsIpListenHostStarting()
+		&& (FailureType == ENetworkFailure::NetDriverCreateFailure
+			|| FailureType == ENetworkFailure::NetDriverListenFailure
+			|| FailureType == ENetworkFailure::NetDriverAlreadyExists))
+	{
+		// UWorld::Listen은 PostLoadMap보다 먼저 실패를 보고한다.
+		FailIpListenHost(ErrorString.IsEmpty()
+			? FText::FromString(ENetworkFailure::ToString(FailureType))
+			: FText::FromString(ErrorString));
+		return;
+	}
+	if (bPieListenJoinPending && (World || (GEngine && NetDriver && GetWorldContext()
+		&& GEngine->GetWorldContextFromPendingNetGameNetDriver(NetDriver) == GetWorldContext())))
+	{
+		FailPieListenHostRejoin();
 		return;
 	}
 	if (bTitleReturnPending)
@@ -535,6 +566,16 @@ void UOutlierGameInstance::HandleTravelFailure(
 				Cinematic->EndInitialIntroBlackout();
 			}
 		}
+	}
+	if (World && IsIpListenHostStarting())
+	{
+		FailIpListenHost(FText::FromString(ETravelFailure::ToString(FailureType)));
+		return;
+	}
+	if (World && bPieListenJoinPending)
+	{
+		FailPieListenHostRejoin();
+		return;
 	}
 	if (bTitleReturnPending)
 	{

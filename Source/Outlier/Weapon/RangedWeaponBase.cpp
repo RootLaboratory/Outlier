@@ -2,6 +2,7 @@
 
 
 #include "Weapon/RangedWeaponBase.h"
+#include "Weapon/LaserWeapon.h"
 #include "Logging/OutlierLog.h"
 #include "Interface/WeaponDamageModifierProvider.h"
 #include "Weapon/FirstPickupDiagnostics.h"
@@ -14,6 +15,7 @@
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "DrawDebugHelpers.h"
+#include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -70,17 +72,81 @@ namespace
 	// Visibility의 캐릭터 캡슐 뒤에도 환경 벽이 있을 수 있다. 피해 부위는 PhysicsBody에 맡기고
 	// 이 보완 검사에서 만난 캐릭터만 건너뛴다. 환경 Actor를 통째로 무시하지 않는다.
 	bool TraceShotEnvironment(UWorld* World, const FVector& Start, const FVector& End,
-		FCollisionQueryParams Params, FHitResult& Hit, bool bSweep)
+		FCollisionQueryParams Params, FHitResult& Hit, bool bSweep,
+		ECollisionChannel Channel = ECC_Visibility, bool bIgnoreDamageReceivers = false)
 	{
 		while (bSweep
-			? World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
+			? World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, Channel,
 				FCollisionShape::MakeSphere(0.1f), Params)
-			: World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
+			: World->LineTraceSingleByChannel(Hit, Start, End, Channel, Params))
 		{
-			if (!Cast<ACharacter>(Hit.GetActor())) return true;
-			Params.AddIgnoredActor(Hit.GetActor());
+			AActor* Actor = Hit.GetActor();
+			if (!Cast<ACharacter>(Actor) && !(bIgnoreDamageReceivers && Cast<IOutlierDamageReceiver>(Actor)))
+			{
+				return true;
+			}
+			Params.AddIgnoredActor(Actor);
 		}
 		return false;
+	}
+
+	bool TracePartnerClearance(UWorld* World, const FVector& Start, const FVector& End,
+		const FCollisionQueryParams& Params, FHitResult& OutHit)
+	{
+		FCollisionQueryParams ClearanceParams = Params;
+		ClearanceParams.bFindInitialOverlaps = true;
+		FHitResult VisibilityHit;
+		const bool bVisibilityHit = TraceShotEnvironment(World, Start, End,
+			ClearanceParams, VisibilityHit, true, ECC_Visibility, true);
+		const bool bPhysicsHit = TraceShotEnvironment(World, Start, End,
+			ClearanceParams, OutHit, true, ECC_PhysicsBody, true);
+		if (bVisibilityHit && (!bPhysicsHit || VisibilityHit.Time < OutHit.Time))
+		{
+			OutHit = VisibilityHit;
+		}
+		if ((bVisibilityHit || bPhysicsHit) && OutHit.bStartPenetrating)
+		{
+			// 겹침의 ImpactPoint는 시작점일 수 있으므로 맞은 표면 쪽으로 복원한다.
+			const FVector Normal = OutHit.Normal.GetSafeNormal(UE_SMALL_NUMBER,
+				(Start - End).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector));
+			OutHit.ImpactNormal = Normal;
+			OutHit.ImpactPoint = Start + Normal * FMath::Max(0.0f, OutHit.PenetrationDepth - 0.1f);
+		}
+		return bVisibilityHit || bPhysicsHit;
+	}
+
+	bool TracePartnerViewShot(UWorld* World, const FVector& View, const FVector& End, const FVector& Muzzle,
+		const FCollisionQueryParams& Params, FHitResult& Hit, bool& bOccluded, bool& bEnvironmentHit)
+	{
+		if (TracePartnerClearance(World, View, Muzzle, Params, Hit))
+		{
+			bOccluded = true;
+			bEnvironmentHit = true;
+			return true;
+		}
+
+		bool bHit = World->LineTraceSingleByChannel(Hit, View, End, ECC_PhysicsBody, Params);
+		FHitResult EnvironmentHit;
+		if (TraceShotEnvironment(World, View, End, Params, EnvironmentHit, false, ECC_Visibility, true)
+			&& (!bHit || EnvironmentHit.Time < Hit.Time))
+		{
+			Hit = EnvironmentHit;
+			bHit = true;
+			bEnvironmentHit = true;
+		}
+
+		// 시점에서 보이는 탄착점도 총구 쪽이 가려지면 엄폐 표면에서 종료한다.
+		const FVector AimPoint = bHit ? Hit.ImpactPoint : End;
+		if (TracePartnerClearance(World, Muzzle, AimPoint, Params, EnvironmentHit)
+			&& (!bHit || EnvironmentHit.GetComponent() != Hit.GetComponent() || EnvironmentHit.bStartPenetrating
+				|| !EnvironmentHit.ImpactPoint.Equals(AimPoint, 0.1)))
+		{
+			Hit = EnvironmentHit;
+			bOccluded = true;
+			bEnvironmentHit = true;
+			return true;
+		}
+		return bHit;
 	}
 	EOutlierAdaptationDamageCategory ResolveAdaptationDamageCategory(
 		const ACharacter* WeaponOwner,
@@ -423,7 +489,8 @@ void ARangedWeaponBase::FireShot()
 	{
 		return;
 	}
-	const TSharedPtr<FOutlierStealthSession> StealthSession = BeginStealthAttack();
+	const bool bPartnerPistol = Cast<APartnerCharacter>(WeaponOwner) && GetWeaponType() == EWeaponType::Pistol;
+	const TSharedPtr<FOutlierStealthSession> StealthSession = bPartnerPistol ? nullptr : BeginStealthAttack();
 	FireShotFromMuzzle(NAME_None, true, StealthSession);
 }
 
@@ -680,7 +747,7 @@ bool ARangedWeaponBase::ResolveShotTransform(FName FiredMuzzleSocketName, FTrans
 	return !OutTransform.ContainsNaN();
 }
 
-void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPlayShotSound,
+bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPlayShotSound,
 	const TSharedPtr<FOutlierStealthSession>& StealthSession)
 {
 	if (Cast<APartnerCharacter>(WeaponOwner))
@@ -697,54 +764,99 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 
 	if (!HasAuthority())
 	{
-		return;
+		return false;
 	}
 
 	if (!WeaponOwner)
 	{
-		return;
+		return false;
 	}
 
 	ACharacter* OwnerCharacter = Cast<ACharacter>(WeaponOwner);
 	if (!OwnerCharacter)
 	{
-		return;
+		return false;
 	}
 
 	if (!OwnerCharacter->GetController())
 	{
-		return;
+		return false;
 	}
 
+	const APartnerCharacter* Partner = Cast<APartnerCharacter>(OwnerCharacter);
+	const bool bPartnerPistol = Partner && GetWeaponType() == EWeaponType::Pistol;
+	const bool bPartnerViewShot = Partner && (bPartnerPistol || IsA<ALaserWeapon>());
+	const ARangedWeaponBase* PartnerPistol = nullptr;
+	FVector PartnerMuzzleLocation = FVector::ZeroVector;
 	FVector CameraLocation;
 	FRotator CameraRotation;
-
-	OwnerCharacter->GetController()->GetPlayerViewPoint(CameraLocation, CameraRotation);
-
 	FTransform ShotTransform;
-	if (!ResolveShotTransform(FiredMuzzleSocketName, ShotTransform)) return;
-	TSharedPtr<FOutlierStealthSession> ChargedStealthSession;
+	if (bPartnerViewShot)
+	{
+		PartnerPistol = Cast<ARangedWeaponBase>(Partner->GetCurrentWeapon());
+		const USkeletalMeshComponent* MuzzleMesh = PartnerPistol ? PartnerPistol->GetThirdPersonWeaponMesh() : nullptr;
+		const UCameraComponent* Camera = Partner->GetFirstPersonCameraComponent();
+		const bool bActiveWeapon = bPartnerPistol ? PartnerPistol == this : Partner->GetLaserWeapon() == this;
+		if (!bActiveWeapon || Partner->GetController()->GetPawn() != Partner
+			|| !IsValid(Camera) || !IsValid(PartnerPistol) || !PartnerPistol->IsEquipped()
+			|| PartnerPistol->GetWeaponType() != EWeaponType::Pistol || !IsValid(MuzzleMesh)
+			|| !MuzzleMesh->GetSkeletalMeshAsset() || !MuzzleMesh->GetSocketByName(PartnerPistol->GetMuzzleSocketName()))
+		{
+			return false;
+		}
+
+		// 서버의 카메라 기준점과 조준 회전으로 탄도를 한 번 결정한다. 3인칭 총구는 차폐 검사에 사용한다.
+		CameraLocation = Camera->GetComponentLocation();
+		const FRotator Aim = Partner->GetController()->GetControlRotation();
+		CameraRotation = FRotator(Aim.Pitch, Aim.Yaw, 0.0f);
+		PartnerMuzzleLocation = MuzzleMesh->GetSocketLocation(PartnerPistol->GetMuzzleSocketName());
+		ShotTransform = FTransform(CameraRotation, CameraLocation);
+		if (CameraRotation.ContainsNaN() || ShotTransform.ContainsNaN() || PartnerMuzzleLocation.ContainsNaN())
+		{
+			return false;
+		}
+	}
+	else
+	{
+		OwnerCharacter->GetController()->GetPlayerViewPoint(CameraLocation, CameraRotation);
+		if (!ResolveShotTransform(FiredMuzzleSocketName, ShotTransform))
+		{
+			return false;
+		}
+	}
+	TSharedPtr<FOutlierStealthSession> ShotStealthSession = StealthSession;
 	if (FireMode == EWeaponFireMode::Charge)
 	{
 		if (!IsAttackChargeReady(RequestedAttackChargeId) || !CanAttack())
 		{
-			return;
+			return false;
 		}
 		// 총구와 발사 제한을 모두 확인한 뒤, 피해나 콜백이 발생하기 전에 한 발을 소비한다.
 		LastFiredAttackChargeId = ActiveAttackChargeId;
 		ActiveAttackChargeId = 0;
 		GetWorld()->GetTimerManager().ClearTimer(AttackChargeExpirationTimer);
-		ChargedStealthSession = BeginStealthAttack();
+		ShotStealthSession = BeginStealthAttack();
 		ConsumeAmmo();
 		if (AEnemyBase* Enemy = Cast<AEnemyBase>(WeaponOwner))
 		{
 			Enemy->NotifyTargetAttackShotConsumed();
 		}
 	}
+	else if (bPartnerViewShot)
+	{
+		// 필수 시점과 총구가 유효할 때만 권총 발사를 소비한다. 벽에 막힌 탄도 정상 발사다.
+		ShotStealthSession = BeginStealthAttack();
+		ConsumeAmmo();
+	}
 	FVector Start = ShotTransform.GetLocation();
 	FVector BaseDirection = ShotTransform.GetUnitAxis(EAxis::X);
 	FCollisionQueryParams Params;
 	AddWeaponTraceIgnoredActors(Params);
+	if (PartnerPistol)
+	{
+		Params.AddIgnoredActor(PartnerPistol);
+		Params.AddIgnoredActor(Partner->GetLaserWeapon());
+	}
 	Params.bReturnPhysicalMaterial = true;
 	const AShooterCharacter* AutoAimShooter = Cast<AShooterCharacter>(OwnerCharacter);
 	const bool bShooterWallShot = AutoAimShooter && UsesShooterWallShot();
@@ -779,12 +891,18 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 
 	FHitResult Hit;
 
-	const bool bOccluded = bShooterWallShot && ResolveShooterOcclusion(
+	bool bOccluded = bShooterWallShot && ResolveShooterOcclusion(
 		AutoAimShooter->GetWallShotViewTransform().GetLocation(), Start, Params, Hit);
 	// 총구 앞 차폐가 확정되면 그 표면으로 종료한다. 발사 비용/반동 흐름은 정상 사격과 같다.
 	bool bHit = bOccluded;
 	if (bOccluded) Start = Hit.bStartPenetrating ? Hit.Location : AutoAimShooter->GetWallShotViewTransform().GetLocation();
-	if (!bOccluded)
+	bool bPartnerEnvironmentHit = false;
+	if (bPartnerViewShot)
+	{
+		bHit = TracePartnerViewShot(GetWorld(), Start, End, PartnerMuzzleLocation, Params,
+			Hit, bOccluded, bPartnerEnvironmentHit);
+	}
+	else if (!bOccluded)
 	{
 		bHit = bShooterWallShot ? TraceShooterShot(Start, End, Params, Hit)
 			: GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_PhysicsBody, Params);
@@ -818,7 +936,7 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 		if (!bEnvironmentResolved)
 		{
 			// 산포 후 경로를 끝까지 확인하지 못하면 장애물을 관통하는 피해를 만들지 않는다.
-			return;
+			return false;
 		}
 	}
 
@@ -865,12 +983,14 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 			if (!bOccluded && HitEnemy->HasCoreWeakPoint())
 			{
 				constexpr float CoreProbeExtraDistance = 1000.0f;
-				FVector ProbeEnd = Start + (ShotDirection * (HitDistance + CoreProbeExtraDistance));
+				const float ProbeDistance = HitDistance + CoreProbeExtraDistance;
+				FVector ProbeEnd = Start + ShotDirection * (bPartnerViewShot ? FMath::Min(ProbeDistance, EffectiveRange) : ProbeDistance);
 
 				FCollisionQueryParams CoreProbeParams = Params;
 				CoreProbeParams.AddIgnoredComponent(HitEnemy->GetMesh());
 				FHitResult CoreEnvironment;
-				if (bShooterWallShot && TraceShotEnvironment(GetWorld(), Start, ProbeEnd, CoreProbeParams, CoreEnvironment, false))
+				if ((bShooterWallShot || bPartnerViewShot) && TraceShotEnvironment(GetWorld(), Start, ProbeEnd,
+					CoreProbeParams, CoreEnvironment, false, ECC_Visibility, bPartnerViewShot))
 				{
 					// 약점 보완도 환경 차폐를 넘어서 같은 적의 뒤쪽 부위를 고르지 않는다.
 					ProbeEnd = CoreEnvironment.ImpactPoint;
@@ -887,6 +1007,11 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 						const float CandidateMultiplier = HitEnemy->GetWeakPointDamageMultiplier(BodyHit.GetComponent());
 						if (CandidateMultiplier > BestWeakPointMultiplier)
 						{
+							if (bPartnerViewShot && TracePartnerClearance(GetWorld(), PartnerMuzzleLocation,
+								BodyHit.ImpactPoint, Params, CoreEnvironment))
+							{
+								continue;
+							}
 							BestWeakPointMultiplier = CandidateMultiplier;
 							ResolvedDamageHit = BodyHit;
 						}
@@ -911,7 +1036,7 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 		// 환경 보완 검사로 새 피해 경로를 열지 않는다.
 		const bool bDamageChannelBlocked = (!bShooterWallShot && !bTargetAttemptShot) || (Hit.GetComponent()
 			&& Hit.GetComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody) == ECR_Block);
-		if (HitActor && bDamageChannelBlocked)
+		if (HitActor && bDamageChannelBlocked && !bPartnerEnvironmentHit)
 		{
 			FOutlierDamageRequest DamageRequest;
 			DamageRequest.DamageAmount = DamageToApply;
@@ -926,7 +1051,7 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 			DamageRequest.bHasDamageOrigin = true;
 			DamageRequest.EventInstigator = OwnerCharacter->GetController();
 			DamageRequest.DamageCauser = this;
-			DamageRequest.StealthSession = FireMode == EWeaponFireMode::Charge ? ChargedStealthSession : StealthSession;
+			DamageRequest.StealthSession = ShotStealthSession;
 			ApplyOwnerDamageModifiers(DamageRequest);
 			const float AppliedDamage = OutlierDamage::Apply(HitActor, DamageRequest);
 			// 잔해/무적 대상에 충돌한 것만으로 명중 UI를 보내지 않는다. 치명타격도 적용된 피해로 판정한다.
@@ -1060,6 +1185,7 @@ void ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 		0,
 		1.0f
 	);*/
+	return true;
 }
 
 // 서버에서 연사 누적 반동을 확정하고 소유 플레이어에게 짧은 화면 피드백을 전달한다.
@@ -3446,7 +3572,8 @@ void ARangedWeaponBase::PerformAttack()
 			}
 		}
 
-		if (!bChargedShot)
+		const bool bPartnerPistol = Cast<APartnerCharacter>(WeaponOwner) && GetWeaponType() == EWeaponType::Pistol;
+		if (!bChargedShot && !bPartnerPistol)
 		{
 			if (LastAttackMuzzleShotCount == 0)
 			{
@@ -3458,8 +3585,8 @@ void ARangedWeaponBase::PerformAttack()
 				Enemy->NotifyTargetAttackShotConsumed();
 			}
 		}
-		FireShotFromMuzzle(MuzzleSocket, LastAttackMuzzleShotCount == 0, StealthSession);
-		if (bChargedShot && LastFiredAttackChargeId != RequestedAttackChargeId)
+		const bool bResolved = FireShotFromMuzzle(MuzzleSocket, LastAttackMuzzleShotCount == 0, StealthSession);
+		if ((bPartnerPistol && !bResolved) || (bChargedShot && LastFiredAttackChargeId != RequestedAttackChargeId))
 		{
 			continue;
 		}

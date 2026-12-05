@@ -469,7 +469,7 @@ void UOutlierArenaSubsystem::ResolveListenStages(const UOutlierArenaSettings& Se
 		return;
 	}
 	TSet<int32> ConfiguredStages;
-	TMap<FString, uint8> StageByPackage;
+	TMap<FName, uint8> StageByPackage;
 	for (const FOutlierListenStageMaps& Maps : Settings.ListenStageMaps)
 	{
 		if (Maps.Stage < 1 || Maps.Stage > 4 || ConfiguredStages.Contains(Maps.Stage))
@@ -480,8 +480,8 @@ void UOutlierArenaSubsystem::ResolveListenStages(const UOutlierArenaSettings& Se
 		for (FSoftObjectPath Map : {Maps.Environment.ToSoftObjectPath(), Maps.Gameplay.ToSoftObjectPath()})
 		{
 			Map.FixupCoreRedirects();
-			const FString Package = Map.GetLongPackageName();
-			if (Package.IsEmpty() || StageByPackage.Contains(Package))
+			const FName Package = Map.GetLongPackageFName();
+			if (Package.IsNone() || StageByPackage.Contains(Package))
 			{
 				return;
 			}
@@ -493,7 +493,7 @@ void UOutlierArenaSubsystem::ResolveListenStages(const UOutlierArenaSettings& Se
 	TArray<uint8> ResolvedStages;
 	for (const TSoftObjectPtr<UWorld>& Map : GameplaySublevels)
 	{
-		const uint8* Stage = StageByPackage.Find(Map.ToSoftObjectPath().GetLongPackageName());
+		const uint8* Stage = StageByPackage.Find(Map.ToSoftObjectPath().GetLongPackageFName());
 		if (!Stage)
 		{
 			return;

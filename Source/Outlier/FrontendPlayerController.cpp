@@ -79,6 +79,8 @@ void AFrontendPlayerController::BeginPlay()
 			{
 				Cinematic->PlayTitleCinematic();
 			}
+			// 재접속 전의 시작 입력은 새 타이틀 레이어가 준비된 뒤 로비 열기로 이어진다.
+			TitleWidget->OpenLobbyAfterPieListenRejoin();
 		}
 	}
 

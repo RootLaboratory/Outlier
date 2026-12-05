@@ -7,6 +7,11 @@
 #include "OutlierGameInstance.h"
 #include "OutlierPlayerState.h"
 #include "FrontendPlayerController.h"
+#include "Components/Button.h"
+#include "UI/LobbyWidget.h"
+#include "UI/LocalPlayerUILayerSubsystem.h"
+#include "UI/TitleButtonsWidget.h"
+#include "UI/TitleWidget.h"
 #include "Network/OutlierArenaSubsystem.h"
 #include "FirstPerson/FirstPersonPlayerController.h"
 #include "Save/OutlierSaveSubSystem.h"
@@ -290,6 +295,23 @@ namespace
 		Result->SetBoolField(TEXT("StartPenetrating"), Hit.bStartPenetrating);
 		return Result;
 	}
+
+	ULocalPlayerUILayerSubsystem* FindLocalUILayer(APlayerController* Controller)
+	{
+		ULocalPlayer* LocalPlayer = Controller ? Controller->GetLocalPlayer() : nullptr;
+		return LocalPlayer ? LocalPlayer->GetSubsystem<ULocalPlayerUILayerSubsystem>() : nullptr;
+	}
+
+	UTitleWidget* FindTitleWidget(APlayerController* Controller, ULocalPlayerUILayerSubsystem* Layer)
+	{
+		return Layer ? Cast<UTitleWidget>(Layer->FindWidgetByOwnerAndClass(Controller, UTitleWidget::StaticClass())) : nullptr;
+	}
+
+	UButton* FindTitleStartButton(UTitleWidget* Title)
+	{
+		UTitleButtonsWidget* Buttons = Title ? Cast<UTitleButtonsWidget>(Title->GetWidgetFromName(TEXT("TitleButtons"))) : nullptr;
+		return Buttons ? Cast<UButton>(Buttons->GetWidgetFromName(TEXT("StartButton"))) : nullptr;
+	}
 }
 
 // 실제 게임 클래스/스트리밍을 그대로 사용한다. 명시적인 검증 인자가 없는 실행에는 등록하지 않는다.
@@ -301,6 +323,8 @@ public:
 	bool bContextConfigured = false;
 	bool bHandoffConfigured = false;
 	const bool bValidateListenParty = FParse::Param(FCommandLine::Get(), TEXT("OutlierValidateListenParty"));
+	TWeakObjectPtr<ULobbyWidget> LastObservedLobbyWidget;
+	int32 LobbyOpenCount = 0;
 	TWeakObjectPtr<UOutlierAudioSubsystem> ObservedAudio;
 	int32 VoiceStarted = 0;
 	int32 VoiceFinished = 0;
@@ -604,11 +628,46 @@ private:
 	bool Execute(UWorld* World, AOutlierGameMode* Mode, UOutlierArenaSubsystem* Arena,
 		const FString& Action, const TSharedPtr<FJsonObject>& Command)
 	{
-		if (bValidateListenParty && World->GetFirstPlayerController()
-			&& World->GetFirstPlayerController()->IsLocalController())
+		APlayerController* LocalController = World->GetFirstPlayerController();
+		if (bValidateListenParty && LocalController && LocalController->IsLocalController())
 		{
-			if (auto* Frontend = Cast<AFrontendPlayerController>(World->GetFirstPlayerController()))
+			// 같은 프로세스에서 타이틀 복귀, 시작 버튼 입력, IP 재접속을 순서대로 실행한다.
+			if (Action == TEXT("ReturnToTitle"))
 			{
+				AFirstPersonPlayerController* Player = Cast<AFirstPersonPlayerController>(LocalController);
+				return Mode && Player && Mode->HandleExplicitPlayerLeave(Player, false, true);
+			}
+			if (auto* Frontend = Cast<AFrontendPlayerController>(LocalController))
+			{
+				if (Action == TEXT("PressTitleStart"))
+				{
+					UTitleWidget* Title = FindTitleWidget(Frontend, FindLocalUILayer(Frontend));
+					UButton* StartButton = FindTitleStartButton(Title);
+					if (!Title || !Title->IsVisible() || !StartButton || !StartButton->GetIsEnabled())
+					{
+						return false;
+					}
+
+					// 실제 타이틀 버튼의 클릭 경로로 진입하고, 두 번째 클릭은 같은 프레임에 전달한다.
+					StartButton->OnClicked.Broadcast();
+					bool bRepeat = false;
+					if (Command->TryGetBoolField(TEXT("Repeat"), bRepeat) && bRepeat)
+					{
+						StartButton->OnClicked.Broadcast();
+					}
+					return true;
+				}
+				if (Action == TEXT("JoinIpListen"))
+				{
+					FString Address;
+					if (World->GetNetMode() != NM_Standalone
+						|| !Command->TryGetStringField(TEXT("Address"), Address) || Address.IsEmpty())
+					{
+						return false;
+					}
+					Frontend->ClientTravel(Address, TRAVEL_Absolute);
+					return true;
+				}
 				if (Action == TEXT("CreateParty"))
 				{
 					Frontend->RequestCreateParty();
@@ -975,6 +1034,35 @@ private:
 		State->SetBoolField(TEXT("GameOverActive"), Mode && Mode->GameOverWorldPause.IsActive());
 		State->SetBoolField(TEXT("GameOverStreamingReady"), Mode && Mode->GameOverWorldPause.IsStreamingReady());
 		State->SetBoolField(TEXT("GameOverUIReady"), Mode && Mode->GameOverWorldPause.AreAllUIsReady());
+		if (bValidateListenParty)
+		{
+			if (const UOutlierGameInstance* Instance = World->GetGameInstance<UOutlierGameInstance>())
+			{
+				State->SetBoolField(TEXT("IpListenHostStarting"), Instance->IsIpListenHostStarting());
+				State->SetStringField(TEXT("IpListenHostStatus"), Instance->GetTitleConnectionStatus().ToString());
+			}
+
+			APlayerController* LocalController = World->GetFirstPlayerController();
+			ULocalPlayerUILayerSubsystem* Layer = FindLocalUILayer(LocalController);
+			UTitleWidget* Title = FindTitleWidget(LocalController, Layer);
+			const UButton* StartButton = FindTitleStartButton(Title);
+			const UUserWidget* TitleButtons = Title
+				? Cast<UUserWidget>(Title->GetWidgetFromName(TEXT("TitleButtons")))
+				: nullptr;
+			ULobbyWidget* Lobby = Title
+				? Cast<ULobbyWidget>(Layer->FindWidgetByOwnerAndClass(Title, ULobbyWidget::StaticClass()))
+				: nullptr;
+			const bool bLobbyOpen = Lobby && Lobby->IsVisible();
+			if (bLobbyOpen && LastObservedLobbyWidget.Get() != Lobby)
+			{
+				++LobbyOpenCount;
+			}
+			LastObservedLobbyWidget = bLobbyOpen ? Lobby : nullptr;
+			State->SetBoolField(TEXT("TitleStartAvailable"), Title && Title->IsVisible() && StartButton && StartButton->GetIsEnabled());
+			State->SetBoolField(TEXT("HasSeparateListenStart"), TitleButtons && TitleButtons->GetWidgetFromName(TEXT("HostIpListenButton")));
+			State->SetBoolField(TEXT("LobbyOpen"), bLobbyOpen);
+			State->SetNumberField(TEXT("LobbyOpenCount"), LobbyOpenCount);
+		}
 		State->SetNumberField(TEXT("VoiceStarted"), VoiceStarted);
 		State->SetNumberField(TEXT("VoiceFinished"), VoiceFinished);
 		State->SetNumberField(TEXT("VoiceUnavailable"), VoiceUnavailable);
@@ -1141,6 +1229,7 @@ namespace
 	struct FRegisterGenerationProbe
 	{
 		FTSTicker::FDelegateHandle Handle;
+		TMap<int32, FOutlierGenerationNetworkProbe> PieProbes;
 
 		FRegisterGenerationProbe()
 		{
@@ -1148,13 +1237,28 @@ namespace
 			// 모듈 정적 초기화 시점에는 ProjectDir가 아직 확정되지 않을 수 있다.
 			// 쓰기 경로 검사는 첫 월드 Tick에서, 파일 접근보다 먼저 수행한다.
 			// Actor Tick은 pause 중 멈춘다. 장애 검증 명령/관찰은 생산 감시기와 같이 실제 시간을 사용한다.
-			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float DeltaTime)
+			const bool bValidatePieListen = GenerationProbe.bValidateListenParty
+				&& FParse::Param(FCommandLine::Get(), TEXT("OutlierValidatePieListen"));
+			Handle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this, bValidatePieListen](float DeltaTime)
 			{
 				if (GEngine)
 				{
 					for (const FWorldContext& Context : GEngine->GetWorldContexts())
 					{
-						GenerationProbe.Tick(Context.World(), LEVELTICK_All, DeltaTime);
+						if (bValidatePieListen && Context.WorldType == EWorldType::PIE)
+						{
+							// 같은 에디터 프로세스에서도 월드가 바뀌어도 유지되는 PIE 인스턴스별로 명령과 상태를 분리한다.
+							FOutlierGenerationNetworkProbe& Probe = PieProbes.FindOrAdd(Context.PIEInstance);
+							if (Probe.Output.IsEmpty())
+							{
+								Probe.Output = GenerationProbe.Output / FString::FromInt(Context.PIEInstance);
+							}
+							Probe.Tick(Context.World(), LEVELTICK_All, DeltaTime);
+						}
+						else if (!bValidatePieListen)
+						{
+							GenerationProbe.Tick(Context.World(), LEVELTICK_All, DeltaTime);
+						}
 					}
 				}
 				return true;
