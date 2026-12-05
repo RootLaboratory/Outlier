@@ -51,6 +51,7 @@ void UHackingMiniGameBase::OnMiniGameFinishedEvent(EHackResult Result)
 
 void UHackingMiniGameBase::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
+	if (InDeltaTime <= 0.0f) return;
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
 	if (!bMiniGameActive)

@@ -144,6 +144,47 @@ void USettingInputPageWidget::RebuildKeyboardFocusTargets()
 	}
 }
 
+bool USettingInputPageWidget::CacheDefaultSettings()
+{
+	const ULocalPlayerSettingsSubsystem* SettingsSubsystem = GetSettingsSubsystem();
+	if (!SettingsSubsystem) return false;
+	DefaultMouseSensitivity = SettingsSubsystem->GetDefaultMouseSensitivity();
+	DefaultSprintInputModes.Reset();
+	for (const EOutlierPlayerRole Role : { EOutlierPlayerRole::Shooter, EOutlierPlayerRole::Partner })
+	{
+		DefaultSprintInputModes.Add(Role, SettingsSubsystem->GetDefaultSprintInputMode(Role));
+	}
+	return true;
+}
+
+bool USettingInputPageWidget::ApplyDefaultSettings()
+{
+	if (!BoundSettingsSubsystem) return false;
+	ClearInputBindingInteractionState(false);
+
+	bool bApplied = BoundSettingsSubsystem->SetMouseSensitivity(DefaultMouseSensitivity);
+	// 역할 선택 전(None)에는 달리기 모드 행이 없으므로 건너뛴다.
+	if (const EOutlierSprintInputMode* SprintMode = DefaultSprintInputModes.Find(DisplayedRole))
+	{
+		bApplied &= BoundSettingsSubsystem->SetSprintInputMode(DisplayedRole, *SprintMode);
+	}
+	FString Error;
+	const EOutlierLinkedBindingResult Result = BoundSettingsSubsystem->ResetInputBindingsToDefault(
+		InputBindingTable, DisplayedRole, Error);
+	if (Result != EOutlierLinkedBindingResult::Success)
+	{
+		bApplied = false;
+		if (!Error.IsEmpty()) UE_LOG(LogTemp, Warning, TEXT("Input reset to default failed: %s"), *Error);
+	}
+
+	if (MouseSensitivityWidget) MouseSensitivityWidget->RefreshFromSettings();
+	RefreshModeRows();
+	RefreshInputBindingDisplayedKeys();
+	SetInputResult(bApplied ? InputResetText : InputRebindFailedText,
+		bApplied ? InputResultSuccessColor : InputResultFailureColor);
+	return bApplied;
+}
+
 void USettingInputPageWidget::FocusCurrentKeyboardTarget()
 {
 	HoveredInputBindingRow = KeyboardFocusTargets.IsValidIndex(CurrentFocusedIndex)

@@ -58,7 +58,11 @@ void UGangTongMainUI::ModuleInit()
 void UGangTongMainUI::ApplyExceptionVisibility()
 {
 	ShowExceptionLayer(InfoLayer);
-	if (!bIntroHudHidden) ShowExceptionLayer(Image_Hud);
+	if (!bIntroHudHidden)
+	{
+		ShowExceptionLayer(Image_Hud);
+		if (!bShooterSuitAcquired) ShowExceptionLayer(PingLayer);
+	}
 }
 
 void UGangTongMainUI::SetSuitGatedModulesEnabled(bool bEnabled)

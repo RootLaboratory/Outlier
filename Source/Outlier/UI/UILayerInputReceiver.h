@@ -32,4 +32,8 @@ public:
 
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "UI Layer|Input")
 	bool HandleUILayerRight();
+
+	// 설정 화면 전용 초기화 입력. 구현하지 않은 위젯은 false를 돌려줘 소비하지 않는다.
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "UI Layer|Input")
+	bool HandleUILayerSettingBackup();
 };

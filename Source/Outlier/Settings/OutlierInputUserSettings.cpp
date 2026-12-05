@@ -24,6 +24,7 @@ void UOutlierInputUserSettings::Serialize(FArchive& Ar)
 		// 한 역할의 손상된 값 때문에 다른 역할이나 기존 키 프로필을 초기화하지 않는다.
 		ShooterSprintInputMode = NormalizeSprintInputMode(ShooterSprintInputMode, EOutlierSprintInputMode::Hold);
 		PartnerSprintInputMode = NormalizeSprintInputMode(PartnerSprintInputMode);
+		MouseSensitivity = FMath::Clamp(MouseSensitivity, MinMouseSensitivity, MaxMouseSensitivity);
 		PartnerFlightMode = GetPartnerFlightMode();
 	}
 }
@@ -42,6 +43,11 @@ bool UOutlierInputUserSettings::SetPartnerFlightMode(EOutlierPartnerFlightMode M
 	}
 	PartnerFlightMode = Mode;
 	return true;
+}
+
+void UOutlierInputUserSettings::SetMouseSensitivity(float Value)
+{
+	MouseSensitivity = FMath::Clamp(Value, MinMouseSensitivity, MaxMouseSensitivity);
 }
 
 EOutlierSprintInputMode UOutlierInputUserSettings::GetSprintInputMode(EOutlierPlayerRole Role) const
@@ -197,6 +203,66 @@ EOutlierLinkedBindingResult UOutlierInputUserSettings::ValidateLinkedBinding(
 				return EOutlierLinkedBindingResult::Conflict;
 			}
 		}
+	}
+	return EOutlierLinkedBindingResult::Success;
+}
+
+EOutlierLinkedBindingResult UOutlierInputUserSettings::ResetBindingsToDefault(
+	const UOutlierInputBindingTable* Table, const TArray<FOutlierInputBindingTableRow>& Rows, FString& OutError)
+{
+	if (bChangingLinkedBinding || !Table) return EOutlierLinkedBindingResult::Unavailable;
+	TGuardValue<bool> ChangeGuard(bChangingLinkedBinding, true);
+	RegisterBindingContexts(Table);
+	UEnhancedPlayerMappableKeyProfile* Profile = GetActiveKeyProfile();
+	if (!Profile)
+	{
+		OutError = TEXT("활성 키 프로필이 없습니다.");
+		return EOutlierLinkedBindingResult::Unavailable;
+	}
+	const FString ProfileId = Profile->GetProfileIdString();
+
+	// 화면에 보이는 행이 연결 그룹의 대표라면, 숨겨진 연결 행까지 같이 되돌려야 그룹 키가 어긋나지 않는다.
+	TArray<FOutlierInputBindingTableRow> Targets;
+	for (const auto& Row : Rows)
+	{
+		TArray<FOutlierInputBindingTableRow> Members;
+		FString ResolveError;
+		if (!Table->ResolveLinkedRows(Row, Members, ResolveError)) Members = { Row };
+		for (const auto& Member : Members)
+		{
+			if (!Member.MappingName.IsNone() && !OwnsProfileSlot(Targets, Member.MappingName, Member.Slot))
+				Targets.Add(Member);
+		}
+	}
+
+	TSet<FName> TouchedRows;
+	int32 FailedCount = 0;
+	for (const auto& Target : Targets)
+	{
+		FMapPlayerKeyArgs Args = BindingArgs(Target);
+		Args.ProfileIdString = ProfileId;
+		Args.NewKey = Target.DefaultKey;
+		Args.bDeferOnSettingsChangedBroadcast = true;
+		FGameplayTagContainer Failure;
+		UnMapPlayerKey(Args, Failure);
+		TouchedRows.Add(Target.MappingName);
+		const FPlayerKeyMapping* Mapping = Profile->FindKeyMapping(Args);
+		if (!Failure.IsEmpty() || !Mapping || Mapping->GetCurrentKey() != Target.DefaultKey) ++FailedCount;
+	}
+	// FPlayerKeyMapping의 Hash에는 현재 키도 포함된다. 키 변경 뒤 Set을 재구성한다.
+	for (const FName& RowName : TouchedRows)
+	{
+		if (FKeyMappingRow* Current = Profile->FindKeyMappingRowMutable(RowName))
+		{
+			TSet<FPlayerKeyMapping> Rehashed;
+			for (const auto& Mapping : Current->Mappings) Rehashed.Add(Mapping);
+			Current->Mappings = MoveTemp(Rehashed);
+		}
+	}
+	if (FailedCount > 0)
+	{
+		OutError = FString::Printf(TEXT("기본 키 복구 실패 슬롯 %d개"), FailedCount);
+		return EOutlierLinkedBindingResult::Failed;
 	}
 	return EOutlierLinkedBindingResult::Success;
 }

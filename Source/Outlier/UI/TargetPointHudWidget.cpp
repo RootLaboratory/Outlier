@@ -15,8 +15,13 @@
 float FTargetPointHudSettings::GetDistanceScale(float Distance) const
 {
 	const float Lower = FMath::Max(0.01f, MinScale);
-	return FMath::Clamp(FMath::Max(1.0f, ReferenceDistance) / FMath::Max(1.0f, Distance),
-		Lower, FMath::Max(Lower, MaxScale));
+	const float Upper = FMath::Max(Lower, MaxScale);
+	const float PerspectiveScale = FMath::Max(1.0f, ReferenceDistance) / FMath::Max(1.0f, Distance);
+	if (DistanceScaleWeightRange.IsSet())
+	{
+		return FMath::GetMappedRangeValueClamped(DistanceScaleWeightRange.GetValue(), FVector2f(Lower, Upper), PerspectiveScale);
+	}
+	return FMath::Clamp(PerspectiveScale, Lower, Upper);
 }
 
 namespace
@@ -97,7 +102,7 @@ void FTargetPointHudSettings::CalculateLayout(FVector2D ScreenPoint, FVector2D V
 {
 	FVector2D PivotOffset;
 	const FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
-	OutPosition = ClampAnchor(ScreenPoint, Bounds) - PivotOffset;
+	OutPosition = (bClampToViewportEdges ? ClampAnchor(ScreenPoint, Bounds) : ScreenPoint) - PivotOffset;
 }
 
 bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D ScreenPoint,
@@ -120,7 +125,7 @@ bool FTargetPointHudSettings::ResolveWorldLayout(bool bProjected, FVector2D Scre
 
 	FVector2D PivotOffset;
 	FBox2D Bounds = GetAnchorBounds(*this, ViewportSize, ContentSize, Distance, Pivot, PivotOffset, OutScale);
-	if (bProjected && ScreenPoint == ClampAnchor(ScreenPoint, Bounds))
+	if (bProjected && (!bClampToViewportEdges || ScreenPoint == ClampAnchor(ScreenPoint, Bounds)))
 	{
 		OutPosition = ScreenPoint - PivotOffset;
 		return true;

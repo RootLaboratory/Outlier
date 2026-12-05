@@ -41,6 +41,8 @@ protected:
 	virtual void NativeDestruct() override;
 	virtual void RebuildKeyboardFocusTargets() override;
 	virtual void FocusCurrentKeyboardTarget() override;
+	virtual bool CacheDefaultSettings() override;
+	virtual bool ApplyDefaultSettings() override;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget), Category = "Setting|Input")
 	TObjectPtr<UMouseSensitivityWidget> MouseSensitivityWidget;
@@ -96,6 +98,10 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Setting|Input")
 	FText AxisInputRequiredText = NSLOCTEXT("SettingInput", "AxisInputRequired", "해당 동작에 맞는 축 입력을 지정해 주세요.");
+
+	// SettingBackup 입력으로 현재 역할의 입력 설정을 초기값으로 되돌렸을 때 표시한다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Setting|Input")
+	FText InputResetText = NSLOCTEXT("SettingInput", "InputReset", "입력 설정을 초기화했습니다.");
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Setting|Input")
 	FLinearColor InputResultDefaultColor = FLinearColor(1.0f, 0.0f, 0.0f, 1.0f);
@@ -154,4 +160,8 @@ private:
 	bool bInputPageActive = false;
 	uint32 RebindContextRevision = 0;
 	EOutlierPlayerRole DisplayedRole = static_cast<EOutlierPlayerRole>(0);
+
+	// SettingBackup 시 되돌릴 게임 초기값. 키 바인딩 초기값은 IMC 기본 키(테이블 DefaultKey)를 사용한다.
+	float DefaultMouseSensitivity = 1.0f;
+	TMap<EOutlierPlayerRole, EOutlierSprintInputMode> DefaultSprintInputModes;
 };

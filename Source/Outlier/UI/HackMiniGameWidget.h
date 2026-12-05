@@ -26,6 +26,7 @@ class OUTLIER_API UHackMiniGameWidget : public UUserWidget
 
 public:
 	void SetHackRequestId(uint32 InRequestId) { HackRequestId = InRequestId; }
+	const FSlateBrush* GetPreviewCursor(FVector2D& OutLocalPosition, FLinearColor& OutTint) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Hack|MiniGame")
 	void InitializeHackMiniGame(AActor* InTargetActor, UHackableComponent* InHackableComponent,

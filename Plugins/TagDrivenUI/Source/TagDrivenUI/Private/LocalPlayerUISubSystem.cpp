@@ -260,6 +260,10 @@ void ULocalPlayerUISubSystem::RegisterMainUI(UMainUIBase* InMainUI)
 	// 마지막으로 받은 슈트 상태를 새 MainUI 에 물려준다.
 	// 위젯이 신호보다 늦게 생겨도 게이트가 맞도록 하는 유일한 경로다.
 	OnShooterSuitAcquiredChanged(bShooterSuitAcquired);
+	if (CachedPartnerDistanceMeters != INDEX_NONE)
+	{
+		MainUIInstance->SetConnectionDistance(CachedPartnerDistanceMeters);
+	}
 	OnPartnerConnectionChanged(bPartnerConnectionLost);
 	OnPartnerKnockDownChanged(bPartnerKnockedDown);
 	RefreshVitalityPresentation();
@@ -498,11 +502,14 @@ void ULocalPlayerUISubSystem::ResetVitalityPresentation()
 void ULocalPlayerUISubSystem::OnShooterSuitAcquiredChanged(bool bAcquired)
 {
 	bShooterSuitAcquired = bAcquired;
-	if (UGangTongMainUI* PartnerMainUI = Cast<UGangTongMainUI>(GetMainUI()))
+	UMainUIBase* MainUI = GetMainUI();
+	if (!MainUI) return;
+	MainUI->SetShooterSuitAcquired(bAcquired);
+	if (UGangTongMainUI* PartnerMainUI = Cast<UGangTongMainUI>(MainUI))
 	{
 		PartnerMainUI->SetSuitGatedModulesEnabled(bAcquired);
 	}
-	if (UShooterMainWidget* ShooterMainUI = Cast<UShooterMainWidget>(GetMainUI()))
+	if (UShooterMainWidget* ShooterMainUI = Cast<UShooterMainWidget>(MainUI))
 	{
 		ShooterMainUI->SetCrosshairSuitAcquired(bAcquired);
 	}
@@ -613,6 +620,19 @@ void ULocalPlayerUISubSystem::PartnerDistanceUpdate(const float Distance)
 	if (UPartnerLeftHudWidget* PartnerLeftHUD = Cast<UPartnerLeftHudWidget>(GetModule(TagDrivenUITags::Partner::DistanceLimit())))
 	{
 		PartnerLeftHUD->UpdateDistanceRatio(Distance);
+	}
+}
+
+void ULocalPlayerUISubSystem::PartnerConnectionDistanceUpdate(int32 Meters)
+{
+	if (Meters == CachedPartnerDistanceMeters)
+	{
+		return;
+	}
+	CachedPartnerDistanceMeters = Meters;
+	if (UMainUIBase* MainUI = GetMainUI())
+	{
+		MainUI->SetConnectionDistance(Meters);
 	}
 }
 

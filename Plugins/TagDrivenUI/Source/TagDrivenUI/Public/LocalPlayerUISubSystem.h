@@ -121,6 +121,8 @@ public:
 public:
 
 	void PartnerDistanceUpdate(const float Distance);
+	// 연결 끊김 UI의 거리 텍스트용(m, 정수). Shooter/Partner 로컬 모두 받는다.
+	void PartnerConnectionDistanceUpdate(int32 Meters);
 	void OnCurrentWeaponChanged(EWidgetWeaponType WeaponType);
 	void OnCurrentAbilityChanged(const FGameplayTag& AbilityTag);
 	void SetShooterAbilitySkillCount(const FGameplayTag& AbilityTag, int32 SkillCount);
@@ -176,6 +178,7 @@ private:
 	bool bShooterSuitAcquired = false;
 
 	bool bPartnerConnectionLost = false;
+	int32 CachedPartnerDistanceMeters = INDEX_NONE;
 	bool bPartnerKnockedDown = false;
 	// MainUI가 늦게 생겨도 OnPartnerKnockDownChanged 재생 때 같은 진행도로 이어지게 한다.
 	TWeakObjectPtr<UWorld> PartnerKnockDownWorld;

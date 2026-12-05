@@ -609,6 +609,7 @@ public:
 
 	// 읽기 전용. 상호작용 위젯 디버그 로그(InteractableComponent)에서도 읽는다.
 	bool IsHudHiddenForDeath() const { return bHudHiddenForDeath; }
+	UMainUIBase* GetMainUIInstance() const { return ShooterUIInstance; }
 
 protected:
 

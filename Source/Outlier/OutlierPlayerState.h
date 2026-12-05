@@ -70,6 +70,27 @@ struct FOutlierReconnectGameplayState
 };
 
 
+// 마우스 휠 클릭 핑. PlayerState당 한 슬롯이라 새 핑이 오면 이전 핑을 덮어쓴다.
+// 만료는 각 클라이언트가 서버 시작 시각과 위젯의 PingDuration으로 판단한다.
+USTRUCT()
+struct FOutlierPingState
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FVector_NetQuantize Location = FVector::ZeroVector;
+
+	UPROPERTY()
+	double StartServerTime = 0.0;
+
+	// 새 핑마다 증가한다. 같은 위치를 다시 찍어도 표시 쪽이 새 핑으로 알아보고 잔여 시간을 초기화한다.
+	UPROPERTY()
+	uint32 Sequence = 0;
+
+	UPROPERTY()
+	bool bActive = false;
+};
+
 /**
  * 
  */
@@ -112,6 +133,14 @@ public:
 	bool IsSuitDisabledByPartnerBoundary() const { return bSuitDisabledByPartnerBoundary; }
 
 	float GetPartnerDistance() const;
+
+	// 같은 Pair의 상대 PlayerState. 상대 본체의 PS를 먼저 보고, 빙의 등으로 끊겨 있으면 같은 PairId로 찾는다.
+	AOutlierPlayerState* FindPairPeerPlayerState() const;
+
+	// 서버 전용. 이전 핑을 덮어쓰고 Sequence를 올린다.
+	void SetPing(const FVector& Location, double StartServerTime);
+	void ClearPing();
+	const FOutlierPingState& GetPingState() const { return PingState; }
 
 	UFUNCTION(BlueprintCallable, Category = "Pair")
 	void SetPlayerRole(EOutlierPlayerRole NewRole);
@@ -265,6 +294,16 @@ protected:
 
 	UPROPERTY(ReplicatedUsing = OnRep_SuitDisabledByPartnerBoundary)
 	uint8 bSuitDisabledByPartnerBoundary : 1 = false;
+
+	// 페어 양쪽 화면에 모두 보여야 하므로 전체 복제한다. 도착하면 로컬 Character HUD의 PingLayer에 전달한다.
+	UPROPERTY(ReplicatedUsing = OnRep_PingState)
+	FOutlierPingState PingState;
+
+	UFUNCTION()
+	void OnRep_PingState();
+
+	// 같은 Pair의 로컬 플레이어 HUD에 캐싱된 PingLayer로 현재 핑을 보내거나 숨긴다.
+	void NotifyPingToLocalHud() const;
 
 	UPROPERTY(ReplicatedUsing = OnRep_ActivatedUpgradeNodes, VisibleInstanceOnly, BlueprintReadOnly, Category = "Upgrade")
 	TArray<FName> ShooterActivatedUpgradeNodeIds;

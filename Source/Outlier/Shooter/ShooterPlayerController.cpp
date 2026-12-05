@@ -77,6 +77,7 @@ void AShooterPlayerController::BeginPlay()
 
 void AShooterPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClearPartnerHackPreview();
 	UnbindSuitPlayerStateDelegates();
 	UnbindShooterCharacterDelegates();
 	CleanupPossessedShooterWeapons();
@@ -92,6 +93,12 @@ void AShooterPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void AShooterPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+	if (PartnerHackPreviewRequest) UpdatePartnerHackPreview();
 }
 
 void AShooterPlayerController::OnRep_PlayerState()
@@ -150,11 +157,11 @@ void AShooterPlayerController::RefreshShooterSuitHUDFromPlayerState()
 	const AOutlierPlayerState* OutlierPlayerState = GetPlayerState<AOutlierPlayerState>();
 	const bool bSuitAcquired = OutlierPlayerState && OutlierPlayerState->GetAcquiredSuit();
 
-	ControlMainWidget(bSuitAcquired);
 	if (ULocalPlayerUISubSystem* UISubsystem = GetLocalUISubsystem())
 	{
 		UISubsystem->OnShooterSuitAcquiredChanged(bSuitAcquired);
 	}
+	ControlMainWidget(bSuitAcquired);
 	if (!bSuitAcquired && AbilityUIInstance)
 	{
 		AbilityUIInstance->SetVisibility(ESlateVisibility::Collapsed);

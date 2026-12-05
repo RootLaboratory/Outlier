@@ -18,6 +18,22 @@
 #include "UI/SpinningCircleMiniGameWidget.h"
 #include "Widgets/Images/SImage.h"
 
+const FSlateBrush* UHackMiniGameWidget::GetPreviewCursor(FVector2D& OutLocalPosition, FLinearColor& OutTint) const
+{
+	if (!MiniGameCursorWidget || !FakeCursorImage || !FSlateApplication::IsInitialized()) return nullptr;
+	const FGeometry& Geometry = GetCachedGeometry();
+	const FVector2D Size = Geometry.GetLocalSize();
+	const FVector2D MousePosition = Geometry.AbsoluteToLocal(FSlateApplication::Get().GetCursorPos());
+	if (Size.X <= 0.0 || Size.Y <= 0.0 || MousePosition.X < 0.0 || MousePosition.Y < 0.0
+		|| MousePosition.X >= Size.X || MousePosition.Y >= Size.Y)
+	{
+		return nullptr;
+	}
+	OutLocalPosition = MousePosition / Size;
+	OutTint = FakeCursorImage->GetColorAndOpacity();
+	return &MiniGameCursorBrush;
+}
+
 void UHackMiniGameWidget::InitializeHackMiniGame(AActor* InTargetActor, UHackableComponent* InHackableComponent,
 	UPartnerHackComponent* InHackComponent, float InClickSuccessRangeMultiplier, float InSpinningGapMultiplier)
 {

@@ -502,6 +502,17 @@ void AEnemyBase::MulticastHackEffectEnded_Implementation(const FEnemyHackEffectS
 
 void AEnemyBase::BroadcastHackEffectStateChange(const FEnemyHackEffectState& PreviousState)
 {
+	if (HackableComponent)
+	{
+		if (HackEffectState.bActive)
+		{
+			HackableComponent->ShowHackEffectMarker();
+		}
+		else
+		{
+			HackableComponent->ClearHackEffectMarker();
+		}
+	}
 	if (HackEffectState.bActive)
 	{
 		OnHackEffectStarted.Broadcast(this, GetHackEffectDuration());
@@ -1120,6 +1131,10 @@ void AEnemyBase::ApplyPoolState(EEnemyPoolState PreviousState)
 	RefreshAdaptationShieldPresentation();
 	if (bIdle || PoolState == EEnemyPoolState::DeathPresentation)
 	{
+		if (HackableComponent)
+		{
+			HackableComponent->ClearHackEffectMarker();
+		}
 		if (auto* Stencils = GetWorld()->GetSubsystem<UOutlierStencilSubsystem>())
 		{
 			Stencils->ClearActorEffects(this);
@@ -8858,6 +8873,10 @@ void AEnemyBase::PerformDeathCleanup()
 	}
 	bDeathCleanupPerformed = true;
 	EndHackEffect(EEnemyHackEffectEndReason::TargetDied);
+	if (HackableComponent)
+	{
+		HackableComponent->ClearHackEffectMarker();
+	}
 	if (auto* Stencils = GetWorld()->GetSubsystem<UOutlierStencilSubsystem>())
 	{
 		Stencils->ClearActorEffects(this);

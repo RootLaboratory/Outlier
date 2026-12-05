@@ -11,6 +11,10 @@
 
 
 class AShooterCharacter;
+class APartnerCharacter;
+class UHackMiniGamePreviewWidget;
+class UTargetPointHudWidget;
+struct FHackMiniGamePreviewChunk;
 class AOutlierPlayerState;
 class ULocalPlayerUISubSystem;
 class UOutlierAbilitySystemComponent;
@@ -37,6 +41,7 @@ protected:
 	/** Gameplay initialization */
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PlayerTick(float DeltaTime) override;
 	virtual void OnRep_PlayerState() override;
 	void BindSuitPlayerStateDelegates();
 	void UnbindSuitPlayerStateDelegates();
@@ -101,6 +106,16 @@ public:
 	UFUNCTION(Client, Reliable)
 	void ClientNotifyMeleeTargeted(AActor* Target, AShooterCharacter* SourceShooter, bool bTargeted);
 
+	UFUNCTION(Client, Reliable)
+	void ClientStartPartnerHackPreview(APartnerCharacter* Partner, uint32 RequestId,
+		const TSoftClassPtr<UHackMiniGamePreviewWidget>& WidgetClass, float Height);
+	UFUNCTION(Client, Reliable)
+	void ClientReceiveFirstPartnerHackPreviewFrame(APartnerCharacter* Partner, uint32 RequestId, const TArray<uint8>& Frame);
+	UFUNCTION(Client, Unreliable)
+	void ClientReceivePartnerHackPreview(APartnerCharacter* Partner, uint32 RequestId, const FHackMiniGamePreviewChunk& Chunk);
+	UFUNCTION(Client, Reliable)
+	void ClientStopPartnerHackPreview(APartnerCharacter* Partner, uint32 RequestId);
+
 	void SocketDistanceUpdate(float Distance); //테스팅.
 
 	UPROPERTY()
@@ -122,4 +137,20 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ability UI")
 	TSubclassOf<UShooterAbilityUI> AbilityUIClass;
 
+private:
+	void ClearPartnerHackPreview();
+	void UpdatePartnerHackPreview();
+	void MarkPartnerHackPreviewFrameReceived();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTargetPointHudWidget> PartnerHackPreviewLayer;
+	UPROPERTY(Transient)
+	TObjectPtr<UHackMiniGamePreviewWidget> PartnerHackPreviewWidget;
+	TWeakObjectPtr<APartnerCharacter> HackPreviewPartner;
+	TSoftClassPtr<UHackMiniGamePreviewWidget> PartnerHackPreviewClass;
+	TArray<uint8> PendingFirstPartnerHackPreviewFrame;
+	uint32 PartnerHackPreviewRequest = 0;
+	float PartnerHackPreviewHeight = 0.0f;
+	double PartnerHackPreviewLastFrame = 0.0;
+	bool bPartnerHackPreviewHasFrame = false;
 };

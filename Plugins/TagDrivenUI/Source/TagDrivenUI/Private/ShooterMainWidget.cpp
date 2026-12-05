@@ -105,6 +105,7 @@ void UShooterMainWidget::ModuleInit()
 void UShooterMainWidget::ApplyExceptionVisibility()
 {
 	ShowExceptionLayer(InfoLayer);
+	if (!bShooterSuitAcquired) ShowExceptionLayer(PingLayer);
 	// 전용 분기로 처리해 다른 슈트 HUD 레이어가 열리지 않게 한다.
 	if (!bAbilitySelectionOpen) ShowExceptionLayer(CrosshairLayer);
 }

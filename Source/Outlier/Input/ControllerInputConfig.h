@@ -35,6 +35,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Widget")
 	TObjectPtr<UInputAction> WidgetRightAction;
 
+	// 설정 화면에서 현재 탭의 값만 게임 초기값으로 되돌린다. WidgetMappingContext에만 매핑한다.
+	UPROPERTY(EditAnywhere, Category = "Widget")
+	TObjectPtr<UInputAction> WidgetSettingBackupAction;
+
 	// 인게임 컨트롤러만 바인딩한다. 키 매핑은 게임플레이 IMC 쪽에 있다.
 	UPROPERTY(EditAnywhere, Category = "InGame")
 	TObjectPtr<UInputAction> InGameSettingAction;

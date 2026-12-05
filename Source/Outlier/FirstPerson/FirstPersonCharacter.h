@@ -21,7 +21,6 @@ class UFirstPersonInputConfig;
 class UInputAction;
 struct FInputActionValue;
 class URoomTagComponent;
-class ULocalPlayerSettingsSubsystem;
 class AFirstPersonCharacter;
 class UEnemyRoomSubsystem;
 class UOutlierArenaSubsystem;
@@ -92,6 +91,15 @@ protected:
 	FGameplayTagContainer InteractionAudioContextTags;
 
 	/** Sphere overlap radius used to show nearby interaction widgets. */
+	UPROPERTY(EditDefaultsOnly, Category = "Ping", meta = (ClampMin = "100.0", Units = "cm"))
+	float MaxPingDistance = 10000.0f;
+
+	// 서버가 받는 최소 입력 간격. 연타로 복제가 몰리지 않게 막는다.
+	UPROPERTY(EditDefaultsOnly, Category = "Ping", meta = (ClampMin = "0.0", Units = "s"))
+	float MinPingInterval = 0.2f;
+
+	double LastServerPingTime = -1.0;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (DisplayName = "Interaction Widget Exposed Range", ClampMin = "0.0", Units = "cm"))
 	float InteractionWidgetExposedRange = 100.0f;
 
@@ -167,14 +175,22 @@ protected:
 
 	virtual void LookInput(const FInputActionValue& Value);
 
-	UFUNCTION()
-	void HandleMouseSensitivityChanged(float NewValue);
+	float GetMouseSensitivity() const;
 
 	virtual void DoMove(float Right, float Forward);
 
 	void DoAim(float Yaw, float Pitch);
 
 	void HandleInteractionInputStarted();
+
+	// --- 핑 (마우스 휠 클릭) ---
+	// 메인 HUD에 PingLayer가 있을 때만 카메라 정면을 트레이스해서 서버에 보낸다.
+	// 서버는 PlayerState의 핑 슬롯을 덮어쓰고, 페어 양쪽 HUD의 PingLayer가 그 값을 읽어 표시한다.
+	void HandlePingInput();
+	bool CanRequestPing() const;
+
+	UFUNCTION(Server, Reliable)
+	void ServerRequestPing(FVector_NetQuantize Location);
 
 	virtual bool CanInteract() const;
 	bool IsArenaPlacementInputLocked() const;
@@ -313,7 +329,12 @@ private:
 	void NormalizeInteractionSphereRanges();
 
 	AActor* FindInteractTargetByTrace(FVector* OutNodeAimDirection = nullptr) const;
-	AActor* FindLegacyInteractTargetByTrace() const;
+	// ValidateAimAssistTarget이 있으면 서버 재검증용으로 해당 대상 하나만 보정 조건을 검사한다.
+	AActor* FindLegacyInteractTargetByTrace(const AActor* ValidateAimAssistTarget = nullptr) const;
+	bool IsValidLegacyInteractTarget(AActor* TargetActor, const UPrimitiveComponent* TargetComponent) const;
+	// Trace가 상호작용 대상을 맞히지 못했을 때 카메라 조준선과의 수직 거리가 허용치 안인 후보를 계산한다. 통과하면 OutDistance(cm)를 채운다.
+	bool EvaluateInteractAimAssistCandidate(AActor* Candidate, const FVector& CameraLocation,
+		const FVector& CameraForward, double MaxRayDistance, double& OutDistance) const;
 	// 자유 커서가 화면 가장자리를 가리킬 수 있도록 허용하되 뒤쪽 방향 요청은 거절한다.
 	UPROPERTY(EditDefaultsOnly, Category = "Interaction|Node", meta = (ClampMin = "1.0", ClampMax = "89.0", Units = "deg"))
 	float NodeMaxAimAngle = 80.0f;
@@ -336,6 +357,22 @@ private:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction", meta = (AllowPrivateAccess = "true", EditCondition = "InteractionTraceMode == EInteractionTraceMode::SphereTrace", ClampMin = "0.0"))
 	float InteractionSphereTraceRadius = 4.0f;
 
+	/** Trace가 상호작용 대상을 빗나갔을 때 1차 판정 후보 중 카메라 정면 각도 안의 대상을 선택한다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Interaction|AimAssist", meta = (AllowPrivateAccess = "true"))
+	bool bEnableInteractAimAssist = true;
+
+	/** 카메라 조준선(레이)에서 후보의 가장 가까운 점까지 허용하는 수직 거리. */
+	UPROPERTY(EditDefaultsOnly, Category = "Interaction|AimAssist", meta = (AllowPrivateAccess = "true", EditCondition = "bEnableInteractAimAssist", ClampMin = "0.0", Units = "cm"))
+	float InteractAimAssistDistance = 10.0f;
+
+	/** 서버 ControlRotation 지연을 고려해 서버 재검증 시 추가로 허용하는 수직 거리. */
+	UPROPERTY(EditDefaultsOnly, Category = "Interaction|AimAssist", meta = (AllowPrivateAccess = "true", EditCondition = "bEnableInteractAimAssist", ClampMin = "0.0", Units = "cm"))
+	float InteractAimAssistServerDistanceTolerance = 5.0f;
+
+	/** 가림 확인 Trace를 후보 표면보다 이 거리만큼 앞에서 멈춘다. 벽에 붙은 대상의 뒤쪽 벽을 가림으로 오판하지 않게 한다. */
+	UPROPERTY(EditDefaultsOnly, Category = "Interaction|AimAssist", meta = (AllowPrivateAccess = "true", EditCondition = "bEnableInteractAimAssist", ClampMin = "0.0", Units = "cm"))
+	float InteractAimAssistOcclusionTolerance = 10.0f;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Interaction|Debug")
 	bool bDrawInteractionTrace = false;
 
@@ -352,12 +389,6 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<AActor>> NearbyInteractables;
-
-	UPROPERTY(Transient)
-	TObjectPtr<ULocalPlayerSettingsSubsystem> BoundSettingsSubsystem;
-
-	UPROPERTY(Transient)
-	float MouseSensitivity = 1.0f;
 
 	FTimerHandle InteractionTraceTimerHandle;
 

@@ -4,6 +4,7 @@
 #include "AbilitySlotUI.h"
 #include "Components/CanvasPanel.h"
 #include "Components/PanelWidget.h"
+#include "ConnectionLostWidget.h"
 #include "Components/Widget.h"
 #include "DamageFeedbackLayer.h"
 #include "EventDrivenUI.h"
@@ -102,12 +103,34 @@ void UMainUIBase::SetConnectionLost(bool bLost)
 	RefreshConnectionVisibility();
 }
 
+void UMainUIBase::SetConnectionDistance(int32 Meters)
+{
+	ConnectionDistanceMeters = FMath::Max(0, Meters);
+	PushConnectionDistance();
+}
+
 void UMainUIBase::RefreshConnectionVisibility()
 {
 	if (ConnectionWidget)
 	{
 		ConnectionWidget->SetVisibility(bModulesActive && bConnectionLost
 			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	// 보이는 순간 마지막 거리로 바로 채운다.
+	PushConnectionDistance();
+}
+
+void UMainUIBase::PushConnectionDistance()
+{
+	// 숨겨진 동안에는 넘기지 않는다. 텍스트 갱신은 위젯이 맡는다.
+	if (!bModulesActive || !bConnectionLost || ConnectionDistanceMeters == INDEX_NONE)
+	{
+		return;
+	}
+
+	if (UConnectionLostWidget* ConnectionLost = Cast<UConnectionLostWidget>(ConnectionWidget))
+	{
+		ConnectionLost->SetDistanceMeters(ConnectionDistanceMeters);
 	}
 }
 

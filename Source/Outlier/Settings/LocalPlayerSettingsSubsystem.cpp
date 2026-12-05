@@ -2,11 +2,13 @@
 
 #include "Audio/OutlierAudioSubsystem.h"
 #include "GameFramework/GameUserSettings.h"
+#include "Settings/OutlierGameUserSettings.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
 #include "FrontendPlayerController.h"
 #include "OutlierPlayerState.h"
 #include "Input/OutlierInputBindingSettings.h"
@@ -31,6 +33,7 @@ void ULocalPlayerSettingsSubsystem::Initialize(FSubsystemCollectionBase& Collect
 
 	InitializeResolutionOptions();
 	InitializeSoundVolumeOptions();
+	LoadSavedSoundVolumes();
 	SyncResolutionPresetFromGameUserSettings();
 	ApplySoundVolumeOptions();
 }
@@ -114,6 +117,7 @@ void ULocalPlayerSettingsSubsystem::HandleInputUserSettingsInitialized(const UEn
 		InputUserSettings->OnKeyProfileChanged.AddUniqueDynamic(this, &ThisClass::HandleInputKeyProfileChanged);
 		InputUserSettings->OnMappingContextRegistered.AddUniqueDynamic(this, &ThisClass::HandleInputMappingContextRegistered);
 		SynchronizeLinkedInputBindings();
+		LoadSavedMouseSensitivity();
 	}
 }
 
@@ -227,6 +231,36 @@ EOutlierLinkedBindingResult ULocalPlayerSettingsSubsystem::ChangeLinkedInputBind
 	LinkedInputBindingErrors.Remove(LinkedBindingId(Row));
 	ApplyLinkedInputBindings(true);
 	NotifyLinkedInputBindingChanged(Row, NewKey);
+	OnLinkedInputBindingsChanged.Broadcast();
+	return Result;
+}
+
+EOutlierLinkedBindingResult ULocalPlayerSettingsSubsystem::ResetInputBindingsToDefault(
+	const UOutlierInputBindingTable* Table, EOutlierPlayerRole Role, FString& OutError)
+{
+	if (bSynchronizingLinkedBindings || !InputUserSettings || !Table || Table != InputBindingDefinitions)
+	{
+		OutError = TEXT("사용자 설정 또는 공용 입력 테이블이 준비되지 않았습니다.");
+		return EOutlierLinkedBindingResult::Unavailable;
+	}
+	TArray<FOutlierInputBindingTableRow> Rows;
+	for (const auto& Row : Table->GetAllRowsSorted())
+	{
+		if (Row.IsVisibleForRole(Role)) Rows.Add(Row);
+	}
+	if (Rows.IsEmpty()) return EOutlierLinkedBindingResult::Success;
+
+	TGuardValue<bool> SyncGuard(bSynchronizingLinkedBindings, true);
+	const auto Result = InputUserSettings->ResetBindingsToDefault(Table, Rows, OutError);
+	// 일부 슬롯만 실패해도 이미 되돌린 슬롯은 반영해야 하므로 결과와 무관하게 적용/통지한다.
+	for (const auto& Row : Rows) LinkedInputBindingErrors.Remove(LinkedBindingId(Row));
+	ApplyLinkedInputBindings(true);
+	for (const auto& Row : Rows)
+	{
+		FKey CurrentKey;
+		NotifyLinkedInputBindingChanged(Row,
+			InputUserSettings->GetBindingKey(Row, CurrentKey) ? CurrentKey : Row.DefaultKey);
+	}
 	OnLinkedInputBindingsChanged.Broadcast();
 	return Result;
 }
@@ -375,6 +409,7 @@ bool ULocalPlayerSettingsSubsystem::SetSoundVolume(
 	}
 
 	SoundVolumeOptions[VolumeIndex].Value = ClampedValue;
+	bSoundSettingsDirty = true;
 
 	if (bApplyImmediately && !ApplySoundVolume(VolumeType))
 	{
@@ -406,17 +441,86 @@ float ULocalPlayerSettingsSubsystem::GetMouseSensitivity() const
 	return MouseSensitivity;
 }
 
+float ULocalPlayerSettingsSubsystem::GetMouseSensitivityForController(const AController* Controller)
+{
+	const APlayerController* PlayerController = Cast<APlayerController>(Controller);
+	const ULocalPlayer* LocalPlayer = PlayerController ? PlayerController->GetLocalPlayer() : nullptr;
+	const ULocalPlayerSettingsSubsystem* Settings = LocalPlayer ? LocalPlayer->GetSubsystem<ThisClass>() : nullptr;
+	return Settings ? Settings->GetMouseSensitivity() : DefaultMouseSensitivity;
+}
+
 bool ULocalPlayerSettingsSubsystem::SetMouseSensitivity(float NewValue)
 {
-	const float ClampedValue = FMath::Clamp(NewValue, 0.05f, 2.0f);
+	const float ClampedValue = FMath::Clamp(NewValue,
+		UOutlierInputUserSettings::MinMouseSensitivity, UOutlierInputUserSettings::MaxMouseSensitivity);
 	if (FMath::IsNearlyEqual(MouseSensitivity, ClampedValue))
 	{
 		return true;
 	}
 
 	MouseSensitivity = ClampedValue;
+	bMouseSensitivityDirty = true;
 	OnMouseSensitivityChanged.Broadcast(MouseSensitivity);
 	return true;
+}
+
+float ULocalPlayerSettingsSubsystem::GetDefaultMouseSensitivity() const
+{
+	// 저장 파일이 없을 때의 값은 UOutlierInputUserSettings의 CDO 기본값이다.
+	return GetDefault<UOutlierInputUserSettings>()->GetMouseSensitivity();
+}
+
+void ULocalPlayerSettingsSubsystem::LoadSavedMouseSensitivity()
+{
+	// 입력 설정은 Subsystem보다 늦게 로드되므로, 준비된 시점에 저장값으로 바꾼다.
+	// 저장 전 변경이 있으면 그 값을 우선한다.
+	if (!InputUserSettings || bMouseSensitivityDirty)
+	{
+		return;
+	}
+	const float SavedValue = InputUserSettings->GetMouseSensitivity();
+	if (!FMath::IsNearlyEqual(MouseSensitivity, SavedValue))
+	{
+		MouseSensitivity = SavedValue;
+		OnMouseSensitivityChanged.Broadcast(MouseSensitivity);
+	}
+}
+
+void ULocalPlayerSettingsSubsystem::LoadSavedSoundVolumes()
+{
+	const UOutlierGameUserSettings* GameUserSettings = UOutlierGameUserSettings::Get();
+	if (!GameUserSettings)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Sound settings are not persisted: GameUserSettingsClassName must be OutlierGameUserSettings."));
+		return;
+	}
+	// 초기값(DefaultSoundVolumeOptions)은 그대로 두고 현재 값만 저장값으로 채운다.
+	for (FOutlierSoundVolumeOption& Option : SoundVolumeOptions)
+	{
+		Option.Value = GameUserSettings->GetSoundVolume(Option.VolumeType);
+	}
+}
+
+void ULocalPlayerSettingsSubsystem::FlushPendingSettings()
+{
+	if (bSoundSettingsDirty)
+	{
+		if (UOutlierGameUserSettings* GameUserSettings = UOutlierGameUserSettings::Get())
+		{
+			for (const FOutlierSoundVolumeOption& Option : SoundVolumeOptions)
+			{
+				GameUserSettings->SetSoundVolume(Option.VolumeType, Option.Value);
+			}
+			GameUserSettings->SaveSettings();
+		}
+		bSoundSettingsDirty = false;
+	}
+	if (bMouseSensitivityDirty && InputUserSettings)
+	{
+		InputUserSettings->SetMouseSensitivity(MouseSensitivity);
+		InputUserSettings->SaveSettings();
+		bMouseSensitivityDirty = false;
+	}
 }
 
 void ULocalPlayerSettingsSubsystem::NotifyInputActionKeyChanged(
@@ -473,6 +577,21 @@ void ULocalPlayerSettingsSubsystem::InitializeSoundVolumeOptions()
 	AddSoundVolumeOption(EOutlierAudioVolumeType::BGM, TEXT("BGM Volume"));
 	AddSoundVolumeOption(EOutlierAudioVolumeType::SFX, TEXT("SFX Volume"));
 	AddSoundVolumeOption(EOutlierAudioVolumeType::Voice, TEXT("Voice Volume"));
+	// SoundVolumeOptions의 Value는 이후 현재 값으로 바뀌므로 초기값은 별도로 남긴다.
+	DefaultSoundVolumeOptions = SoundVolumeOptions;
+}
+
+float ULocalPlayerSettingsSubsystem::GetDefaultSoundVolume(EOutlierAudioVolumeType VolumeType) const
+{
+	const FOutlierSoundVolumeOption* Option = DefaultSoundVolumeOptions.FindByPredicate(
+		[VolumeType](const FOutlierSoundVolumeOption& Candidate) { return Candidate.VolumeType == VolumeType; });
+	return Option ? Option->Value : 1.0f;
+}
+
+EOutlierSprintInputMode ULocalPlayerSettingsSubsystem::GetDefaultSprintInputMode(EOutlierPlayerRole Role) const
+{
+	// 저장 파일이 없을 때의 역할별 값은 UOutlierInputUserSettings의 CDO 기본값이다.
+	return GetDefault<UOutlierInputUserSettings>()->GetSprintInputMode(Role);
 }
 
 void ULocalPlayerSettingsSubsystem::SyncResolutionPresetFromGameUserSettings()

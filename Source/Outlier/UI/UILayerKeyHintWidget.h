@@ -22,6 +22,9 @@ public:
 	void SetEscapeHintText(const FText& InHintText);
 
 	UFUNCTION(BlueprintCallable, Category = "UI|Input")
+	void SetSettingBackupHintText(const FText& InHintText);
+
+	UFUNCTION(BlueprintCallable, Category = "UI|Input")
 	void ClearHintTextOverrides();
 
 protected:
@@ -36,4 +39,8 @@ protected:
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UInputActionKeyDisplayWidget> EscapeKeyDisplay;
+
+	// 설정 화면 전용 힌트(WBP_SettingHintKey)에만 배치한다. 없는 힌트 WBP는 영향받지 않는다.
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+	TObjectPtr<UInputActionKeyDisplayWidget> SettingBackupKeyDisplay;
 };

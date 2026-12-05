@@ -7,6 +7,7 @@
 #include "Settings/OutlierInputUserSettings.h"
 #include "LocalPlayerSettingsSubsystem.generated.h"
 
+class AController;
 class UInputAction;
 class AOutlierPlayerState;
 class UOutlierInputBindingTable;
@@ -101,7 +102,16 @@ public:
 	EOutlierLinkedBindingResult ChangeLinkedInputBinding(const UOutlierInputBindingTable* Table,
 		const FOutlierInputBindingTableRow& Row, FKey NewKey, FString& OutError);
 	FString GetLinkedInputBindingError(const FOutlierInputBindingTableRow& Row) const;
+	// Role에서 보이는 행(및 연결된 숨김 행)을 IMC 기본 키로 한 번에 되돌린다. 행 단위 충돌 검사를 거치지 않는다.
+	EOutlierLinkedBindingResult ResetInputBindingsToDefault(const UOutlierInputBindingTable* Table,
+		EOutlierPlayerRole Role, FString& OutError);
 	FSimpleMulticastDelegate OnLinkedInputBindingsChanged;
+
+	// --- 설정 초기화(SettingBackup)용 게임 초기값. 현재 값과 분리해서 보관한다. ---
+	EOutlierResolutionPreset GetDefaultResolutionPreset() const { return DefaultResolutionPreset; }
+	float GetDefaultSoundVolume(EOutlierAudioVolumeType VolumeType) const;
+	float GetDefaultMouseSensitivity() const;
+	EOutlierSprintInputMode GetDefaultSprintInputMode(EOutlierPlayerRole Role) const;
 
 	UFUNCTION(BlueprintPure, Category = "Settings|Input")
 	EOutlierSprintInputMode GetSprintInputMode(EOutlierPlayerRole Role) const;
@@ -145,9 +155,15 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Settings|Input")
 	float GetMouseSensitivity() const;
+	static float GetMouseSensitivityForController(const AController* Controller);
 
 	UFUNCTION(BlueprintCallable, Category = "Settings|Input")
 	bool SetMouseSensitivity(float NewValue);
+
+	// 사운드·감도는 바뀔 때 dirty만 표시하고, 설정 화면의 탭 전환·닫기 때 이 함수로 한 번에 저장한다.
+	// 해상도·키 바인딩·달리기 모드는 기존대로 변경 즉시 저장한다.
+	UFUNCTION(BlueprintCallable, Category = "Settings")
+	void FlushPendingSettings();
 
 	// SettingWidget이 리바인드를 커밋한 뒤 호출해서, 같은 IA를 보고 있는 모든
 	// 키 표시 위젯(UInputActionKeyDisplayWidget 등)에게 갱신하라고 알린다.
@@ -202,6 +218,8 @@ private:
 	bool ApplyResolutionPreset();
 	bool ApplySoundVolume(EOutlierAudioVolumeType VolumeType);
 	void ApplySoundVolumeOptions();
+	void LoadSavedSoundVolumes();
+	void LoadSavedMouseSensitivity();
 	int32 FindResolutionPresetIndex(EOutlierResolutionPreset Preset) const;
 	int32 FindResolutionIndexBySize(FIntPoint Resolution) const;
 	int32 FindSoundVolumeIndex(EOutlierAudioVolumeType VolumeType) const;
@@ -213,8 +231,18 @@ private:
 	TArray<FOutlierSoundVolumeOption> SoundVolumeOptions;
 
 	UPROPERTY(Transient)
-	EOutlierResolutionPreset CurrentResolutionPreset = EOutlierResolutionPreset::FHD;
+	TArray<FOutlierSoundVolumeOption> DefaultSoundVolumeOptions;
+
+	static constexpr EOutlierResolutionPreset DefaultResolutionPreset = EOutlierResolutionPreset::FHD;
+	static constexpr float DefaultMouseSensitivity = 1.0f;
 
 	UPROPERTY(Transient)
-	float MouseSensitivity = 1.0f;
+	EOutlierResolutionPreset CurrentResolutionPreset = DefaultResolutionPreset;
+
+	UPROPERTY(Transient)
+	float MouseSensitivity = DefaultMouseSensitivity;
+
+	// 아직 디스크에 쓰지 않은 변경. 저장은 한 번에 하되, 바뀐 쪽 파일만 쓴다.
+	bool bSoundSettingsDirty = false;
+	bool bMouseSensitivityDirty = false;
 };

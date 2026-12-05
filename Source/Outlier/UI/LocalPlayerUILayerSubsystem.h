@@ -12,6 +12,7 @@ class UEnhancedInputComponent;
 class UMainUIBase;
 class UPanelWidget;
 class UUILayerRootWidget;
+class UUILayerKeyHintWidget;
 class UUserWidget;
 class UWidget;
 class UEnemyHudWidget;
@@ -94,6 +95,8 @@ public:
 	UUserWidget* FindWidgetByOwnerAndClass(
 		UObject* RequestOwner,
 		TSubclassOf<UUserWidget> WidgetClass) const;
+	// 현재 레이어에 올라가 있는 키 힌트 위젯. 화면별로 힌트를 교체할 때 이전 힌트를 찾는 데 쓴다.
+	TArray<UUILayerKeyHintWidget*> GetActiveKeyHintWidgets() const;
 	FGameplayTag GetActiveInputModeTag() const;
 	bool RouteWidgetEscapeInput(bool bPopUnhandledInput = true);
 	bool RouteWidgetConfirmedInput();
@@ -101,9 +104,10 @@ public:
 	bool RouteWidgetDownInput();
 	bool RouteWidgetLeftInput();
 	bool RouteWidgetRightInput();
+	bool RouteWidgetSettingBackupInput();
 	// Route before focused Slate controls consume menu keys in GameAndUI mode.
 	bool RouteWidgetPreviewKeyDown(UUserWidget* SourceWidget, const FKeyEvent& KeyEvent);
-	// 위젯 IMC를 추가하고 Confirm/상하좌우를 레이어 라우팅에 직접 묶는다.
+	// 위젯 IMC를 추가하고 Confirm/상하좌우/SettingBackup을 레이어 라우팅에 직접 묶는다.
 	// Escape는 컨트롤러마다 동작이 달라 성공 시 각 컨트롤러가 직접 바인딩한다.
 	bool BindWidgetInput(UEnhancedInputComponent* InputComponent, const UControllerInputConfig* Config);
 	const UControllerInputConfig* GetWidgetInputConfig() const { return WidgetInputConfig; }
