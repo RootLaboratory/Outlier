@@ -9,6 +9,7 @@
 #include "GameFramework/Controller.h"
 #include "Interaction/InteractableDoor.h"
 #include "Network/OutlierArenaSubsystem.h"
+#include "OutlierGameMode.h"
 #include "OutlierPlayerState.h"
 #include "Room/RoomTagComponent.h"
 #include "Room/RoomCombatSubsystem.h"
@@ -64,8 +65,11 @@ void ALevel1SuitUpgradeDoor::BeginPlay()
 
 	GameplayGeneration = Arena->GetGameplayGeneration();
 	ArenaSubsystem = Arena;
+	GameMode = GetWorld()->GetAuthGameMode<AOutlierGameMode>();
 	// PlayerState 구독 중 EvaluateEntry가 호출되므로, 그 전에 리로드 대기 상태를 정한다.
-	bAwaitingGameplayReady = Arena->GetGameplayReloadPhase() != EOutlierGameplayReloadPhase::Ready;
+	const AOutlierGameMode* Mode = GameMode.Get();
+	bAwaitingGameplayReady = Arena->GetGameplayReloadPhase() != EOutlierGameplayReloadPhase::Ready
+		|| (Mode && Mode->GetCombatPhaseCompletionBlockReason());
 	CombatSubsystem = GetWorld()->GetSubsystem<URoomCombatSubsystem>();
 	if (!CombatSubsystem.IsValid())
 	{
@@ -76,6 +80,10 @@ void ALevel1SuitUpgradeDoor::BeginPlay()
 	// 이 자식은 순서만 조합하고 메시/Timeline은 부모 구현을 그대로 사용한다.
 	Arena->OnArenaGameplayReloadStarted.AddUObject(this, &ThisClass::OnArenaReloadStarted);
 	Arena->OnArenaGameplayReady.AddUObject(this, &ThisClass::OnArenaGameplayReady);
+	if (AOutlierGameMode* ServerGameMode = GameMode.Get())
+	{
+		ServerGameMode->OnPairGameplayReady.AddUObject(this, &ThisClass::OnArenaGameplayReady);
+	}
 	CombatSubsystem->OnRoomStartReadinessChanged.AddUObject(
 		this, &ThisClass::OnRoomStartReadinessChanged);
 	CombatSubsystem->OnCombatEvent.AddDynamic(this, &ThisClass::OnCombatEvent);
@@ -116,6 +124,10 @@ void ALevel1SuitUpgradeDoor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		ArenaSubsystem->OnArenaGameplayReloadStarted.RemoveAll(this);
 		ArenaSubsystem->OnArenaGameplayReady.RemoveAll(this);
+	}
+	if (AOutlierGameMode* ServerGameMode = GameMode.Get())
+	{
+		ServerGameMode->OnPairGameplayReady.RemoveAll(this);
 	}
 	OnDoorMotionFinished.RemoveAll(this);
 	OnDoorSafetyReopenStarted.RemoveAll(this);
@@ -326,6 +338,12 @@ void ALevel1SuitUpgradeDoor::OnArenaReloadStarted(uint32 NewGeneration)
 void ALevel1SuitUpgradeDoor::OnArenaGameplayReady(uint32 ReadyGeneration)
 {
 	if (!HasAuthority() || !bAwaitingGameplayReady || ReadyGeneration != GameplayGeneration)
+	{
+		return;
+	}
+	// 서버 레벨이 먼저 준비돼도 새 Pawn 배치와 전환 해제가 끝날 때까지 문 진행을 복원하지 않는다.
+	const AOutlierGameMode* Mode = GameMode.Get();
+	if (Mode && Mode->GetCombatPhaseCompletionBlockReason())
 	{
 		return;
 	}
@@ -639,6 +657,7 @@ void ALevel1SuitUpgradeDoor::EvaluateReopen()
 		|| !Shooter->IsStatAllocatorUICompletedForGeneration(GameplayGeneration)
 		|| !Partner->IsStatAllocatorUICompletedForGeneration(GameplayGeneration))
 	{
+		LogEntryStatus(TEXT("WaitingForUpgradeUI"), Shooter, Partner);
 		return;
 	}
 	if (!bUpgradeSaveCommitted)
@@ -656,6 +675,7 @@ void ALevel1SuitUpgradeDoor::EvaluateReopen()
 			|| CombatSubsystem->GetRoomState(RoomTag) != ERoomCombatState::WaitingForTrigger
 			|| CombatSubsystem->IsRoomCombatReserved(RoomTag) || CombatSubsystem->IsExitBlocked(RoomTag))
 		{
+			LogEntryStatus(TEXT("WaitingForPhaseRelease"), Shooter, Partner);
 			return;
 		}
 		UOutlierSaveSubSystem* Save = GetGameInstance()
@@ -670,6 +690,7 @@ void ALevel1SuitUpgradeDoor::EvaluateReopen()
 		EntranceCheckpoint->SetCombatRoomTag(CombatRoomVolume->GetRoomTag());
 		if (!EntranceCheckpoint->RefreshSnapshot(Cast<AController>(Shooter->GetOwner())))
 		{
+			LogEntryStatus(TEXT("WaitingForEntranceCheckpoint"), Shooter, Partner);
 			Save->SetWorldProgressState(EOutlierWorldProgressType::OpenedDoor, DoorId, bWasOpen);
 			GetWorldTimerManager().SetTimer(UpgradeSaveRetryTimer,
 				this, &ThisClass::EvaluateReopen, 1.0f, false);

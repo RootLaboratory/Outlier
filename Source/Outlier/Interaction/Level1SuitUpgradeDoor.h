@@ -10,6 +10,7 @@ class AOutlierPlayerState;
 class AOutlierCheckpoint;
 class ARoomVolume;
 class UOutlierArenaSubsystem;
+class AOutlierGameMode;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLevel1DoorOpened, AActor* /*Door*/, uint32 /*GameplayGeneration*/);
 
@@ -68,6 +69,7 @@ private:
 
 	TArray<TWeakObjectPtr<AOutlierPlayerState>> ObservedPlayerStates;
 	TWeakObjectPtr<UOutlierArenaSubsystem> ArenaSubsystem;
+	TWeakObjectPtr<AOutlierGameMode> GameMode;
 	TWeakObjectPtr<URoomCombatSubsystem> CombatSubsystem;
 	FDelegateHandle ActorSpawnedHandle;
 	FTimerHandle EntryRecheckTimer;

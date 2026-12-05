@@ -56,7 +56,7 @@ struct FGroupLifecycleWorld
 	AActor* Requester;
 	TMap<FGameplayTag, ARoomVolume*> Rooms;
 
-	FGroupLifecycleWorld()
+	explicit FGroupLifecycleWorld(TSubclassOf<AGameModeBase> GameModeClass = nullptr)
 	{
 		World = UWorld::CreateWorld(EWorldType::Game, false,
 			MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("GroupLifecycleTest")));
@@ -64,6 +64,10 @@ struct FGroupLifecycleWorld
 		GameInstance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(GameInstance);
 		GameInstance->Init();
+		if (GameModeClass)
+		{
+			World->GetWorldSettings()->DefaultGameMode = GameModeClass;
+		}
 		World->SetGameMode(FURL());
 		World->InitializeActorsForPlay(FURL());
 		Combat = World->GetSubsystem<URoomCombatSubsystem>();
@@ -209,6 +213,73 @@ bool FGroupLifecycleBoundaryTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("External A reapplies full phase delay"), Test.Combat->IsPhaseDelayPending(LifecycleA));
 	TestTrue(TEXT("Automatic B waits for pair-ready restoration"), Test.Combat->IsRoomCombatReserved(LifecycleB));
 	TestFalse(TEXT("C remains a nonparticipant"), Test.Combat->IsRoomCombatReserved(LifecycleC));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoomPhaseRecoveryTest, "Outlier.Room.GroupLifecycle.PhaseCompletionDuringRecovery",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoomPhaseRecoveryTest::RunTest(const FString& Parameters)
+{
+	(void)Parameters;
+	UClass* GameModeClass = LoadClass<AOutlierGameMode>(nullptr,
+		TEXT("/Game/Blueprints/Outlier/BP_OutlierGM.BP_OutlierGM_C"));
+	if (!TestNotNull(TEXT("Concrete GameMode class"), GameModeClass))
+	{
+		return false;
+	}
+	FGroupLifecycleWorld Test(GameModeClass);
+	AOutlierGameMode* Mode = Test.World->GetAuthGameMode<AOutlierGameMode>();
+	if (!TestNotNull(TEXT("Authoritative GameMode"), Mode))
+	{
+		return false;
+	}
+	FRoomCombatPhaseDefinition Initial = LifecyclePhase();
+	Initial.bReleaseCombatOnCompletion = true;
+	ARoomVolume* Room = Test.AddRoom(LifecycleA, {Initial, LifecyclePhase(ERoomCombatPhaseStartPolicy::ExternalTrigger)});
+	Test.AddRoom(LifecycleB);
+	AEnemyBase* OldEnemy = Test.AddEnemy(LifecycleA);
+	AEnemyBase* OtherEnemy = Test.AddEnemy(LifecycleB);
+	TestTrue(TEXT("Initial combat starts"), Test.Start(LifecycleA));
+	int32 CompletionCount = 0;
+	Test.Combat->CombatEventObserverForTesting = [&CompletionCount](FGameplayTag, ERoomCombatEvent Event, int32)
+	{
+		if (Event == ERoomCombatEvent::PhaseCompleted || Event == ERoomCombatEvent::RoomCleared)
+		{
+			++CompletionCount;
+		}
+	};
+	Mode->ActiveMatchPairId = 1;
+	Mode->GameOverActivePairs.Add(Mode->ActiveMatchPairId);
+	const UOutlierArenaSubsystem* Arena = Test.World->GetSubsystem<UOutlierArenaSubsystem>();
+	const int32 Generation = static_cast<int32>(Arena->GetGameplayGeneration());
+	TestFalse(TEXT("Door cleanup is refused before touching actors"), Test.Combat->FinishInitialPhaseForUpgrade(Room, Generation));
+	TestFalse(TEXT("An enemy is not destroyed by refused cleanup"), OldEnemy->IsActorBeingDestroyed());
+	Test.Combat->NotifyEnemyDefeated(OldEnemy);
+	TestEqual(TEXT("Phase stays at zero during game over"), Test.Combat->GetCurrentCombatPhaseIndex(LifecycleA), 0);
+	TestTrue(TEXT("Phase release keeps the current exit block during game over"), Test.Combat->IsExitBlocked(LifecycleA));
+	TestTrue(TEXT("No phase progress entered the save system"), Test.Saves->GetCurrentRoomPhaseProgress().IsEmpty());
+
+	Mode->bArenaReloadInProgress = true;
+	Mode->GameOverActivePairs.Reset();
+	Test.Combat->NotifyEnemyDefeated(OtherEnemy);
+	TestFalse(TEXT("The final phase cannot clear while Pawn placement is pending"),
+		Test.Saves->HasWorldProgress(EOutlierWorldProgressType::CompletedEncounter, LifecycleB.GetTag().GetTagName()));
+	TestEqual(TEXT("No completion events during either hold"), CompletionCount, 0);
+
+	Test.Reload({});
+	AEnemyBase* RestoredEnemy = Test.AddEnemy(LifecycleA);
+	Mode->bArenaReloadInProgress = false;
+	Test.Combat->ResumeRestoredAutomaticPhases();
+	Test.Combat->NotifyEnemyDefeated(OldEnemy);
+	TestEqual(TEXT("Discarded combat cannot complete the restored phase"), CompletionCount, 0);
+	TestTrue(TEXT("The restored Phase 0 can start normally"), Test.Start(LifecycleA));
+	AddExpectedMessage(TEXT("[Checkpoint] Phase save preflight failed"),
+		ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, false);
+	Test.Combat->NotifyEnemyDefeated(RestoredEnemy);
+	TestEqual(TEXT("The current phase can complete after recovery"), CompletionCount, 1);
+	TestEqual(TEXT("The next phase waits for its external trigger"),
+		Test.Combat->GetRoomState(LifecycleA), ERoomCombatState::WaitingForTrigger);
 	return true;
 }
 

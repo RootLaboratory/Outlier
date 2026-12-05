@@ -656,6 +656,11 @@ bool URoomCombatSubsystem::FinishCombatWithCleanup(ARoomVolume* RoomVolume, int3
 		return false;
 	}
 	const int32 PhaseIndex = Runtime->CurrentCombatPhaseIndex;
+	const TCHAR* CompletionSource = bFinishRoom ? TEXT("Encounter cleanup") : TEXT("Upgrade door cleanup");
+	if (IsPhaseCompletionBlocked(RoomTag, PhaseIndex, GameplayGeneration, CompletionSource))
+	{
+		return false;
+	}
 	const FGuid RegistrationId = Runtime->RegistrationId;
 	auto IsCleanupCurrent = [this, RoomTag, RoomVolume, GameplayGeneration, PhaseIndex, RegistrationId]()
 	{
@@ -776,7 +781,7 @@ bool URoomCombatSubsystem::FinishCombatWithCleanup(ARoomVolume* RoomVolume, int3
 	Runtime->bPhaseCleanupInProgress = false;
 	OUTLIER_LOG(Room, LogTemp, Display, TEXT("[RoomCombat] Combat cleanup finished. Room=%s Phase=%d Generation=%d Enemies=%d Turrets=%d FinishRoom=%d"),
 		*RoomTag.ToString(), PhaseIndex, GameplayGeneration, Enemies.Num(), Turrets.Num(), bFinishRoom);
-	CompleteCurrentPhase(RoomTag, true, bFinishRoom);
+	CompleteCurrentPhase(RoomTag, CompletionSource, true, bFinishRoom);
 	return true;
 }
 
@@ -2423,7 +2428,7 @@ void URoomCombatSubsystem::NotifyEnemyAllied(AEnemyBase* Enemy)
 		if (Registration->bPreplaced && Runtime->bHadPreplacedEnemy && !Runtime->bInitialDetectionPendingJoin
 			&& !Runtime->bSavedCurrentPhasePending && Runtime->TrackedAliveEnemies.IsEmpty())
 		{
-			CompleteCurrentPhase(RoomTag, true);
+			CompleteCurrentPhase(RoomTag, TEXT("Last preplaced enemy allied"), true);
 		}
 		return;
 	}
@@ -2476,7 +2481,7 @@ void URoomCombatSubsystem::NotifyEnemyDefeated(AEnemyBase* Enemy)
 			&& Runtime->TrackedAliveEnemies.IsEmpty())
 		{
 			// 발각 전 암살로 전멸한 경우에만 후속 Wave 없이 현재 차수를 끝낸다.
-			CompleteCurrentPhase(RoomTag, true);
+			CompleteCurrentPhase(RoomTag, TEXT("Last preplaced enemy defeated"), true);
 		}
 		return;
 	}
@@ -4324,7 +4329,7 @@ void URoomCombatSubsystem::EvaluateWaveProgress(
 		// 마지막 Wave는 비율이 아니라 전멸로 완료한다. 앞선 Wave에서 남은 적도 포함된다.
 		if (AliveEnemyCount == 0)
 		{
-			CompleteCurrentPhase(RoomTag, false);
+			CompleteCurrentPhase(RoomTag, TEXT("Last wave resolved"), false);
 		}
 		return;
 	}
@@ -4641,8 +4646,24 @@ int32 URoomCombatSubsystem::GetRegisteredWaveTurretCount(
 	return MatchingTurretCount;
 }
 
+bool URoomCombatSubsystem::IsPhaseCompletionBlocked(
+	FGameplayTag RoomTag, int32 PhaseIndex, int32 GameplayGeneration, const TCHAR* Source) const
+{
+	const UWorld* World = GetWorld();
+	const AOutlierGameMode* GameMode = World ? World->GetAuthGameMode<AOutlierGameMode>() : nullptr;
+	const TCHAR* Reason = GameMode ? GameMode->GetCombatPhaseCompletionBlockReason() : nullptr;
+	if (Reason)
+	{
+		OUTLIER_LOG(Room, LogTemp, Display,
+			TEXT("[RoomCombat] Phase completion blocked. Room=%s Phase=%d Generation=%d Source=%s Reason=%s"),
+			*RoomTag.ToString(), PhaseIndex, GameplayGeneration, Source, Reason);
+	}
+	return Reason != nullptr;
+}
+
 void URoomCombatSubsystem::CompleteCurrentPhase(
 	FGameplayTag RoomTag,
+	const TCHAR* Source,
 	bool bCancelRemainingWaves,
 	bool bFinishRoom)
 {
@@ -4660,6 +4681,11 @@ void URoomCombatSubsystem::CompleteCurrentPhase(
 	}
 	const int32 CompletedPhaseIndex = Runtime->CurrentCombatPhaseIndex;
 	const int32 Generation = Runtime->GameplayGeneration;
+	// 완료 요청은 큐에 넣지 않는다. 이어하기 후의 적과 소환 상태는 복원된 세대에서 다시 판정한다.
+	if (IsPhaseCompletionBlocked(RoomTag, CompletedPhaseIndex, Generation, Source))
+	{
+		return;
+	}
 	const FGuid RegistrationId = Runtime->RegistrationId;
 	const FGuid ExecutionId = Runtime->CheckpointHoldExecutionId;
 	const int32 NextPhaseIndex = CompletedPhaseIndex + 1;
@@ -4707,6 +4733,9 @@ void URoomCombatSubsystem::CompleteCurrentPhase(
 	{
 		Runtime->bExitBlockActive = false;
 		MarkRoomCleared(RoomTag, *Runtime);
+		OUTLIER_LOG(Room, LogTemp, Display,
+			TEXT("[RoomCombat] Final phase cleared. RoomTag=%s Phase=%d Generation=%d Source=%s"),
+			*RoomTag.ToString(), CompletedPhaseIndex, Generation, Source);
 		if (UWorld* World = GetWorld())
 		{
 			if (UOutlierSaveSubSystem* Saves = World->GetGameInstance()
@@ -4752,12 +4781,12 @@ void URoomCombatSubsystem::CompleteCurrentPhase(
 	}
 
 	OUTLIER_LOG(Room, LogTemp, Display,
-		TEXT("[RoomCombat] Phase completed. RoomTag=%s Phase=%d CancelledRemainingWaves=%d NextPhase=%d State=%d"),
+		TEXT("[RoomCombat] Phase completed. RoomTag=%s Phase=%d CancelledRemainingWaves=%d NextPhase=%d State=%d Generation=%d Source=%s"),
 		*RoomTag.ToString(),
 		CompletedPhaseIndex,
 		bCancelRemainingWaves ? 1 : 0,
 		NextPhaseIndex,
-		static_cast<int32>(Runtime->State));
+		static_cast<int32>(Runtime->State), Generation, Source);
 	BroadcastCombatEvent(RoomTag, ERoomCombatEvent::PhaseCompleted, CompletedPhaseIndex, Generation,
 		RegistrationId, ExecutionId);
 	// 0초 자동 차수도 완료 이벤트 처리가 끝난 뒤 시작한다. 이벤트 중 Reset됐다면 토큰 검증에서 거부된다.
@@ -4935,6 +4964,11 @@ void URoomCombatSubsystem::ResumeRestoredAutomaticPhases()
 	for (FGameplayTag RoomTag : RoomTags)
 	{
 		TryStartRestoredAutomaticPhase(RoomTag);
+		if (FRoomCombatRuntime* Runtime = RoomRuntimes.Find(RoomTag))
+		{
+			// 시작 콜백이 등록을 갱신할 수 있으므로 현재 방을 다시 조회한다.
+			EvaluateWaveProgress(RoomTag, *Runtime);
+		}
 	}
 }
 
