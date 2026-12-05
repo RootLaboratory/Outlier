@@ -96,6 +96,8 @@ private:
 	TObjectPtr<UNiagaraComponent> ImpactComponent;
 
 	float ActiveBeamDuration = 0.25f;
+	FVector LocalBeamStart = FVector::ZeroVector;
+	bool bHasLocalBeamStart = false;
 	bool bCompletingSingleShot = false;
 	bool bHasLocalPresentation = false;
 };

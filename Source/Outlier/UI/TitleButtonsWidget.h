@@ -7,6 +7,7 @@
 #include "TitleButtonsWidget.generated.h"
 
 class UButton;
+class UTextBlock;
 
 // 방향키 이동 순서와 같다. WBP의 위→아래 배치 순서와 맞춘다.
 UENUM()
@@ -29,6 +30,7 @@ class OUTLIER_API UTitleButtonsWidget : public UUserWidget,
 
 public:
 	FOnTitleButtonActionConfirmed OnActionConfirmed;
+	void SetIpListenHostStatus(const FText& Status);
 
 protected:
 	virtual void NativeOnInitialized() override;
@@ -53,6 +55,8 @@ protected:
 	TObjectPtr<UButton> ExitButton;
 
 private:
+	void CreateIpListenHostStatus();
+
 	UFUNCTION()
 	void HandleStartClicked();
 	UFUNCTION()
@@ -75,6 +79,9 @@ private:
 	void ApplySelection();
 	void ConfirmAction(ETitleButtonAction Action);
 	UButton* GetButton(ETitleButtonAction Action) const;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> IpListenHostStatus;
 
 	// 선택 강조는 매번 원본에서 다시 만든다. 강조된 스타일이 원본을 덮어쓰지 않게 초기화 때 한 번만 저장한다.
 	TArray<FButtonStyle> OriginalButtonStyles;
