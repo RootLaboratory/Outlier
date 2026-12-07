@@ -360,7 +360,9 @@ private:
 		FGameplayTag RequestTag;
 		TWeakObjectPtr<ULocalPlayer> Listener;
 		TWeakObjectPtr<UWorld> World;
+		double ExpectedEndAudioTime = 0.0;
 		int32 Priority = 1;
+		bool bWaitingForMutedVoiceEnd = false;
 	};
 
 	/** 우선순위 규칙 적용: 같거나 낮은 대기 항목 제거 후 추가, 같거나 높으면 활성 음성 중단. */
