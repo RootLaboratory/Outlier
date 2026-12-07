@@ -24,7 +24,8 @@ enum class EOutlierAdaptationDamageCategory : uint8
 	Ignore,
 	Gun,
 	NonGun,
-	Pistol
+	Pistol,
+	PartnerLaser
 };
 
 struct OUTLIER_API FOutlierDamageRequest

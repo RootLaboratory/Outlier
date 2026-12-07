@@ -247,7 +247,7 @@ bool UEnemyAdaptationSubsystem::ReportEnemyDefeat(
 	return true;
 }
 
-bool UEnemyAdaptationSubsystem::ReportPistolHit(
+bool UEnemyAdaptationSubsystem::ReportShieldBreakingHit(
 	AEnemyBase* Enemy,
 	int32 GameplayGeneration,
 	int32 PoolLeaseSerial,
@@ -266,7 +266,7 @@ bool UEnemyAdaptationSubsystem::ReportPistolHit(
 		return false;
 	}
 
-	// 치명 권총 명중은 내성 파괴와 처치 소비를 한 번에 완료한다. 비치명 명중은
+	// 치명 명중은 내성 파괴와 처치 소비를 한 번에 완료한다. 비치명 명중은
 	// Enemy 수명을 유지해 이후 다른 공격의 최종 처치를 정상 보고할 수 있게 한다.
 	if (bConsumeDefeat)
 	{
