@@ -279,11 +279,24 @@ void UOutlierAudioSubsystem::FinishActiveVoice(bool bCompleted)
 
 void UOutlierAudioSubsystem::HandleVoiceAudioFinished(UAudioComponent* AudioComponent)
 {
-	if (AudioComponent == VoiceAudioComponent.Get())
+	if (AudioComponent != VoiceAudioComponent.Get())
 	{
-		FinishActiveVoice(true);
-		StartNextVoice();
+		return;
 	}
+
+	const UWorld* World = ActiveVoice.World.Get();
+	if (World && ActiveVoice.ExpectedEndAudioTime > World->GetAudioTimeSeconds()
+		&& (GetVolumeMultiplier(EOutlierAudioVolumeType::Master) == 0.0f
+			|| GetVolumeMultiplier(EOutlierAudioVolumeType::Voice) == 0.0f))
+	{
+		AudioComponent->OnAudioFinishedNative.RemoveAll(this);
+		VoiceAudioComponent.Reset();
+		ActiveVoice.bWaitingForMutedVoiceEnd = true;
+		return;
+	}
+
+	FinishActiveVoice(true);
+	StartNextVoice();
 }
 
 void UOutlierAudioSubsystem::StopLocalVoices(ULocalPlayer* Listener)
@@ -2440,6 +2453,14 @@ void UOutlierAudioSubsystem::ExecutePlay(
 		}
 		VoiceAudioComponent = AudioComponent;
 		AudioComponent->OnAudioFinishedNative.AddUObject(this, &ThisClass::HandleVoiceAudioFinished);
+		const float AssetDuration = Sound->GetDuration();
+		const float Pitch = PendingPlay.PitchMultiplier * Sound->GetPitchMultiplier();
+		if (!Sound->IsLooping() && FMath::IsFinite(AssetDuration)
+			&& AssetDuration > StartTime && FMath::IsFinite(Pitch) && Pitch > 0.0f)
+		{
+			ActiveVoice.ExpectedEndAudioTime = World->GetAudioTimeSeconds()
+				+ (static_cast<double>(AssetDuration) - StartTime) / Pitch;
+		}
 		OnVoiceStarted.Broadcast(ActiveVoice.Listener.Get(), ActiveVoice.RequestTag);
 	}
 }
@@ -2488,6 +2509,12 @@ void UOutlierAudioSubsystem::SyncAudioPause(UAudioComponent* Component)
 void UOutlierAudioSubsystem::HandleAudioWorldTick(UWorld* World, ELevelTick TickType, float DeltaTime)
 {
 	if (!World || World->GetGameInstance() != GetGameInstance()) return;
+	if (ActiveVoice.bWaitingForMutedVoiceEnd && ActiveVoice.World.Get() == World
+		&& World->GetAudioTimeSeconds() >= ActiveVoice.ExpectedEndAudioTime)
+	{
+		FinishActiveVoice(true);
+		StartNextVoice();
+	}
 	for (auto It = WorldPausedAudioComponents.CreateIterator(); It; ++It)
 	{
 		if (!It->IsValid()) It.RemoveCurrent();
