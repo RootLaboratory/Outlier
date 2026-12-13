@@ -9,6 +9,7 @@
 #include "GameFramework/Actor.h"
 
 #if WITH_EDITOR
+#include "Engine/Engine.h"
 #include "Engine/LevelStreaming.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/World.h"
@@ -125,6 +126,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FOutlierInitialListenStreamingTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
+	if (!TestNotNull(TEXT("Engine is available"), GEngine)) return false;
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
 		MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("InitialListenStreaming")));
 	if (!TestNotNull(TEXT("Isolated streaming world"), World))
@@ -132,9 +134,11 @@ bool FOutlierInitialListenStreamingTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	World->AddToRoot();
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 	ON_SCOPE_EXIT
 	{
 		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
 		World->RemoveFromRoot();
 	};
 

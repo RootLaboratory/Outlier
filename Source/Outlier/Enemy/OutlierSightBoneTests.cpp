@@ -150,8 +150,7 @@ bool FOutlierSightBoneTargetsTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Concrete Shooter class"), ShooterClass)
 		|| !TestNotNull(TEXT("Concrete Partner class"), PartnerClass)
 		|| !TestNotNull(TEXT("Concrete Enemy class"), EnemyClass)) return false;
-	// BeginPlay 전의 등록 경로만 검사하므로 이 fixture에는 GAS ActorInfo가 아직 없다.
-	AddExpectedError(TEXT("SKIP: ASC 미준비"), EAutomationExpectedErrorFlags::Contains, 2);
+	// BeginPlay 전에도 Sight Bone을 등록할 수 있어야 한다.
 	AShooterCharacter* Shooter = World->SpawnActor<AShooterCharacter>(ShooterClass, Spawn);
 	APartnerCharacter* Partner = World->SpawnActor<APartnerCharacter>(PartnerClass, Spawn);
 	AEnemyBase* Enemy = World->SpawnActor<AEnemyBase>(EnemyClass, Spawn);

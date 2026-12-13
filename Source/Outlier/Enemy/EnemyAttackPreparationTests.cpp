@@ -11,9 +11,14 @@
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "FirstPerson/FirstPersonPlayerController.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
+#include "Input/ControllerInputTestHelpers.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "OutlierPlayerState.h"
 #include "Shooter/ShooterCharacter.h"
 #include "Shooter/ShooterAnimInstance.h"
 #include "Weapon/RangedWeaponBase.h"
@@ -51,6 +56,7 @@ struct FAttackPreparationWorld
 		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 		GameInstance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(GameInstance);
+		GameInstance->OnWorldChanged(nullptr, World);
 		GameInstance->Init();
 		World->CreateAISystem();
 		FURL URL;
@@ -583,10 +589,21 @@ bool FEnemyExposedAimLeanPoseTest::RunTest(const FString& Parameters)
 	FAttackPreparationWorld Fixture;
 	if (!Fixture.Initialize(*this)) return false;
 	Fixture.Controller->SetActorTickEnabled(false);
-	APlayerController* Player = Fixture.World->SpawnActor<APlayerController>();
-	if (!TestNotNull(TEXT("Listen-host pose has a local controller"), Player)) return false;
-	Player->Player = NewObject<ULocalPlayer>(GEngine);
-	Player->SetAsLocalPlayerController();
+	AGameModeBase* GameMode = Fixture.World->GetAuthGameMode();
+	if (!TestNotNull(TEXT("Listen-host authority game mode"), GameMode)) return false;
+	GameMode->PlayerStateClass = AOutlierPlayerState::StaticClass();
+	APlayerController* Player = Fixture.World->SpawnActor<AFirstPersonPlayerController>();
+	if (!TestNotNull(TEXT("Listen-host pose has a local controller"), Player)
+		|| !OutlierInputTests::AssignControllerInputConfig(*this, *Player)) return false;
+	ULocalPlayer* LocalPlayer = NewObject<ULocalPlayer>(GEngine);
+	LocalPlayer->PlayerAdded(nullptr, 0);
+	Player->SetPlayer(LocalPlayer);
+	ON_SCOPE_EXIT
+	{
+		LocalPlayer->PlayerRemoved();
+		LocalPlayer->PlayerController = nullptr;
+		Player->Player = nullptr;
+	};
 	Player->Possess(Fixture.Target);
 	Fixture.Target->SetActorEnableCollision(true);
 	AActor* FloorActor = Fixture.World->SpawnActor<AActor>();

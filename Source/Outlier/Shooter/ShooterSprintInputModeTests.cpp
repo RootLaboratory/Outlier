@@ -198,6 +198,7 @@ bool FShooterSprintInputModeTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Reload preserves Hold Sprint intent"), Input->WantsToSprint());
 		TestTrue(TEXT("Reload preserves actual Hold Sprint"), Input->IsSprinting());
 		if (bReleaseDuringReload) Release();
+		Combat->HandleReloadCommitNotify();
 		Combat->FinishReloadInternal();
 		TestEqual(TEXT("Reload completion respects a Release during the restriction"),
 			Input->IsSprinting(), !bReleaseDuringReload);
@@ -212,6 +213,7 @@ bool FShooterSprintInputModeTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("Aim fixture starts an actual tracked Reload"), Combat->IsReloading())) return false;
 	Combat->HandleAimPressed();
 	Movement->ApplyMovementInput();
+	Combat->HandleReloadCommitNotify();
 	Combat->FinishReloadInternal();
 	TestTrue(TEXT("Reload-to-Aim keeps held Sprint intent"), Input->WantsToSprint());
 	TestFalse(TEXT("Reload completion cannot bypass the remaining Aim restriction"), Input->IsSprinting());

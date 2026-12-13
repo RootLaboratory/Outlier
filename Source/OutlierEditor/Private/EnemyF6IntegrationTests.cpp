@@ -45,6 +45,7 @@ struct FF6PoolWorld
 		Context.RunAsDedicated = true;
 		GameInstance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(GameInstance);
+		GameInstance->OnWorldChanged(nullptr, World);
 		GameInstance->Init();
 		World->CreateAISystem();
 		FURL URL;
@@ -178,8 +179,8 @@ bool FEnemyF6PoolIntegrationTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	FirstAI->SetEnemyPerceptionEnabled(false);
-	First->GetStateTreeComponent()->StopLogic(TEXT("F6 old ownership fixture"));
 	First->EnterCombatFromRoom(FVector(5000, 0, 200), false);
+	First->GetStateTreeComponent()->StopLogic(TEXT("F6 old ownership fixture"));
 	UClass* OwnershipClass = LoadClass<AShooterCharacter>(nullptr,
 		TEXT("/Game/Blueprints/Shooter/BP_ShooterCharacter.BP_ShooterCharacter_C"));
 	if (!TestNotNull(TEXT("Reservation player Blueprint loads"), OwnershipClass))
@@ -256,8 +257,8 @@ bool FEnemyF6PoolIntegrationTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	SecondAI->SetEnemyPerceptionEnabled(false);
-	Second->GetStateTreeComponent()->StopLogic(TEXT("F6 new ownership fixture"));
 	Second->EnterCombatFromRoom(FVector(700, 700, 200), false);
+	Second->GetStateTreeComponent()->StopLogic(TEXT("F6 new ownership fixture"));
 	SecondAI->SetCachedVisibleTargetForTesting(OwnershipTarget);
 	Second->SetPlayerCurrentlyVisible(true);
 	Second->ObserveTrackedTarget(OwnershipTarget);

@@ -227,8 +227,9 @@ bool FPresetUpgradeClientReadinessTest::RunTest(const FString& Parameters)
 	const FGuid CurrentRequest = FGuid::NewGuid();
 	const FGuid OldRequest = FGuid::NewGuid();
 	F.Shooter->SetAsLocalPlayerController();
-	F.Shooter->PlayerCameraManager = F.World->SpawnActor<APlayerCameraManager>();
-	if (!TestNotNull(TEXT("Transition camera"), F.Shooter->PlayerCameraManager.Get()))
+	if (!TestNotNull(TEXT("Transition camera"), F.Shooter->PlayerCameraManager.Get())
+		|| !TestTrue(TEXT("Transition camera belongs to the shooter"),
+			F.Shooter->PlayerCameraManager->GetOwningPlayerController() == F.Shooter))
 	{
 		return false;
 	}

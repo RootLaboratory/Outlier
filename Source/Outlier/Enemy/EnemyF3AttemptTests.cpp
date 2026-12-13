@@ -64,6 +64,7 @@ struct FF3AttemptWorld
 		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 		GameInstance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(GameInstance);
+		GameInstance->OnWorldChanged(nullptr, World);
 		GameInstance->Init();
 		World->CreateAISystem();
 		FURL URL;

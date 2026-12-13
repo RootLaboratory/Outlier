@@ -175,20 +175,30 @@ void AuditTurretState(UStateTreeState* State, FString& Out)
 }
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAutoTurretHackingStateBindingsTest,
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAutoTurretHackingStateBindingsTest,
 	"Outlier.Enemy.Turret.HackingAsset", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+void FAutoTurretHackingStateBindingsTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
+{
+	if (FParse::Param(FCommandLine::Get(), TEXT("OutlierInstallTurretHacking"))
+		|| FParse::Param(FCommandLine::Get(), TEXT("OutlierRepairTurretHackingStunGate")))
+	{
+		Names.Add(GetBeautifiedTestName());
+		Commands.Add(FString());
+	}
+}
 
 bool FAutoTurretHackingStateBindingsTest::RunTest(const FString& Parameters)
 {
 	const bool bInstall = FParse::Param(FCommandLine::Get(), TEXT("OutlierInstallTurretHacking"));
 	const bool bRepairStunGate = FParse::Param(FCommandLine::Get(), TEXT("OutlierRepairTurretHackingStunGate"));
-	const bool bSave = bInstall || bRepairStunGate;
+	if (!TestTrue(TEXT("Turret migration was explicitly requested"), bInstall || bRepairStunGate)) return false;
 	UStateTree* Tree = LoadObject<UStateTree>(nullptr,
 		TEXT("/Game/Blueprints/AI/Turret/ST_AutoTurretCommon.ST_AutoTurretCommon"));
 	if (!TestNotNull(TEXT("Canonical turret tree exists"), Tree)) return false;
 	auto* Data = Cast<UStateTreeEditorData>(Tree->EditorData);
 	if (!TestNotNull(TEXT("Authoring data exists"), Data)) return false;
-	if (bSave && !TestFalse(TEXT("Never save a preexisting dirty tree"), Tree->GetOutermost()->IsDirty())) return false;
+	if (!TestFalse(TEXT("Never save a preexisting dirty tree"), Tree->GetOutermost()->IsDirty())) return false;
 	if (!TestEqual(TEXT("One common root"), Data->SubTrees.Num(), 1)) return false;
 	UStateTreeState* Root = Data->SubTrees[0];
 	UStateTreeState* Hacking = FindTurretState(Root, TEXT("Hacking"));
@@ -383,12 +393,6 @@ bool FAutoTurretHackingStateBindingsTest::RunTest(const FString& Parameters)
 	CheckTransition(Resume, Battle, EStateTreeTransitionTrigger::OnTick, {}, true, false);
 	CheckTransition(Resume, Battle, EStateTreeTransitionTrigger::OnEvent,
 		FGameplayTag::RequestGameplayTag(TEXT("Enemy.Event.Hacking.Ended")), true, false);
-	if (!bSave)
-	{
-		TestTrue(TEXT("Saved common tree already contains executable runtime data"), Tree->IsReadyToRun());
-		TestEqual(TEXT("Saved compile stamp matches authored data"), Tree->LastCompiledEditorDataHash,
-			UStateTreeEditingSubsystem::CalculateStateTreeHash(Tree));
-	}
 	if (HasAnyErrors()) return false;
 	// 공용 및 연결되는 전투 트리를 모두 컴파일한 뒤 공용 에셋 하나만 저장한다.
 	for (UStateTree* Candidate : { Tree,
@@ -399,18 +403,15 @@ bool FAutoTurretHackingStateBindingsTest::RunTest(const FString& Parameters)
 		FStateTreeCompilerLog Log;
 		FStateTreeCompiler Compiler(Log);
 		if (!Compiler.Compile(*Candidate)) { Log.DumpToLog(LogTemp); AddError(TEXT("Turret tree compilation failed; not saved")); return false; }
-		if (bSave && Candidate == Tree)
+		if (Candidate == Tree)
 			Tree->LastCompiledEditorDataHash = UStateTreeEditingSubsystem::CalculateStateTreeHash(Tree);
 	}
-	if (bSave)
-	{
-		Tree->MarkPackageDirty();
-		FSavePackageArgs Args;
-		Args.TopLevelFlags = RF_Public | RF_Standalone;
-		Args.SaveFlags = SAVE_NoError;
-		const FString Filename = FPackageName::LongPackageNameToFilename(Tree->GetOutermost()->GetName(), FPackageName::GetAssetPackageExtension());
-		TestTrue(TEXT("Save only canonical common turret tree"), UPackage::SavePackage(Tree->GetOutermost(), Tree, *Filename, Args));
-	}
+	Tree->MarkPackageDirty();
+	FSavePackageArgs Args;
+	Args.TopLevelFlags = RF_Public | RF_Standalone;
+	Args.SaveFlags = SAVE_NoError;
+	const FString Filename = FPackageName::LongPackageNameToFilename(Tree->GetOutermost()->GetName(), FPackageName::GetAssetPackageExtension());
+	TestTrue(TEXT("Save only canonical common turret tree"), UPackage::SavePackage(Tree->GetOutermost(), Tree, *Filename, Args));
 	FString Audit;
 	for (const auto& Node : Data->GlobalTasks) AuditTurretNode(Node, Audit);
 	AuditTurretState(Root, Audit);

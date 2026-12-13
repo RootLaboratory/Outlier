@@ -124,9 +124,11 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 	Nodes->RowStruct = FOutlierUpgradeNodeRow::StaticStruct();
 	UDataTable* Effects = NewObject<UDataTable>();
 	Effects->RowStruct = FOutlierUpgradeEffectRow::StaticStruct();
+	const FName FirstReflectionEffectName(TEXT("Reflect_003A_ReflectDamage"));
+	const FName SecondReflectionEffectName(TEXT("Reflect_004A_ReflectDamage"));
 	const FName EffectNames[] = {
 		TEXT("Combat_002_Recoil"), TEXT("Combat_004_Recoil"),
-		TEXT("Reflect_003A_ReflectDamage"), TEXT("Reflect_004A_ReflectDamage"),
+		FirstReflectionEffectName, SecondReflectionEffectName,
 		TEXT("Reflect_003B_ShieldRegen"), TEXT("Reflect_003B_Duration")
 	};
 	TArray<FName> NodeNames;
@@ -144,6 +146,13 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 		Nodes->AddRow(Effect->NodeRowName, Node);
 		NodeNames.Add(Effect->NodeRowName);
 	}
+	const FOutlierUpgradeEffectRow& FirstReflectionEffect = *Effects->FindRow<FOutlierUpgradeEffectRow>(
+		FirstReflectionEffectName, TEXT("RecoilAndReflectionTest"));
+	const FOutlierUpgradeEffectRow& SecondReflectionEffect = *Effects->FindRow<FOutlierUpgradeEffectRow>(
+		SecondReflectionEffectName, TEXT("RecoilAndReflectionTest"));
+	TestTrue(TEXT("Reflection upgrades use additive damage modifiers"),
+		FirstReflectionEffect.Op == EOutlierUpgradeModOp::Additive
+		&& SecondReflectionEffect.Op == EOutlierUpgradeModOp::Additive);
 
 	// 실제 생성 Outer에서 고유 이름을 확보한다. 이름이 충돌하면 기존 월드를 정리 없이 재생성할 수 있다.
 	const FName WorldName = MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass(),
@@ -180,6 +189,9 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 	SuitState->SetAcquiredSuit(true);
 	FOutlierShooterSuitConfig BaseConfig;
 	BaseConfig.BulletReflection.DurationSeconds = 4.0f;
+	const float BaseReflectionMultiplier = BaseConfig.BulletReflection.ReflectDamageMult;
+	const float FirstReflectionMultiplier = BaseReflectionMultiplier + FirstReflectionEffect.Magnitude;
+	const float BothReflectionMultiplier = FirstReflectionMultiplier + SecondReflectionEffect.Magnitude;
 	TestTrue(TEXT("Base suit config is accepted"), ASC->ConfigureShooterSuitAbilities(BaseConfig));
 	UOutlierUpgradeComponent* Component = Shooter->GetUpgradeComponent();
 	Component->SetUpgradeRole(EOutlierUpgradeRole::Shooter);
@@ -192,11 +204,11 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 	TestTrue(TEXT("Second recoil upgrade activates"), Component->TryActivateNode(NodeNames[1]));
 	TestTrue(TEXT("Recoil reductions add to 80%"), FMath::IsNearlyEqual(Shooter->GetWeaponRecoilMultiplier(), 0.8f));
 	TestTrue(TEXT("First reflection upgrade activates"), Component->TryActivateNode(NodeNames[2]));
-	TestTrue(TEXT("First reflection upgrade yields 140%"),
-		FMath::IsNearlyEqual(ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, 1.4f));
+	TestEqual(TEXT("First reflection upgrade adds its configured damage modifier"),
+		ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, FirstReflectionMultiplier);
 	TestTrue(TEXT("Second reflection upgrade activates"), Component->TryActivateNode(NodeNames[3]));
-	TestTrue(TEXT("Reflection upgrades add to 200%"),
-		FMath::IsNearlyEqual(ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, 2.0f));
+	TestEqual(TEXT("Reflection upgrades combine additively"),
+		ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, BothReflectionMultiplier);
 
 	UShooterHealthComponent* Recovery = Cast<UShooterHealthComponent>(
 		Shooter->GetDefaultSubobjectByName(TEXT("HealthComponent")));
@@ -267,8 +279,8 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 	Component->RebuildNodeCache();
 	TestTrue(TEXT("Reconciliation does not stack recoil twice"),
 		FMath::IsNearlyEqual(Shooter->GetWeaponRecoilMultiplier(), 0.8f));
-	TestTrue(TEXT("Reconciliation does not stack reflection twice"),
-		FMath::IsNearlyEqual(ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, 2.0f));
+	TestEqual(TEXT("Reconciliation does not stack reflection twice"),
+		ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, BothReflectionMultiplier);
 	TestEqual(TEXT("Reconciliation does not stack recovery twice"),
 		ASC->GetShooterSuitConfig().BulletReflection.ShieldRecoveryBonusPerSecond, 10.0f);
 	TestEqual(TEXT("Recoil base stays unchanged"),
@@ -277,7 +289,8 @@ bool FOutlierShooterRecoilAndReflectionProjectionTest::RunTest(const FString& Pa
 	// 효과 테이블 제거 시 이전 GE와 config 델타가 함께 사라져야 한다.
 	Component->SetUpgradeEffectDataTable(nullptr);
 	TestEqual(TEXT("Removing effects restores recoil"), Shooter->GetWeaponRecoilMultiplier(), 1.0f);
-	TestEqual(TEXT("Removing effects restores reflection"), ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, 1.0f);
+	TestEqual(TEXT("Removing effects restores reflection"),
+		ASC->GetShooterSuitConfig().BulletReflection.ReflectDamageMult, BaseReflectionMultiplier);
 	TestEqual(TEXT("Removing effects clears the recovery bonus"),
 		ASC->GetShooterSuitConfig().BulletReflection.ShieldRecoveryBonusPerSecond, 0.0f);
 	RecoveryTick->TickComponent(1.0f, LEVELTICK_All, nullptr);

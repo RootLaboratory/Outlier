@@ -19,6 +19,7 @@
 #include "Room/RoomTagComponent.h"
 #include "UObject/UnrealType.h"
 #include "Weapon/LaserWeapon.h"
+#include "Weapon/WallShotProbe.h"
 #include <limits>
 
 namespace
@@ -239,14 +240,11 @@ bool FAutoTurretSightTest::RunTest(const FString& Parameters)
 	Observer->TurretHeadMesh->RefreshBoneTransforms();
 	Observer->CacheAimOriginMuzzleSockets();
 	Weapon->OnEquipped(Observer);
-	// 부위 조준/실제 적중 검증에서는 산포 난수를 분리한다. BP의 발사/총구/피해 경로는 그대로 실행한다.
-	FindFProperty<FObjectPropertyBase>(WeaponClass, TEXT("WeaponBloomTable"))->SetObjectPropertyValue_InContainer(Weapon, nullptr);
-	for (const TCHAR* Property : { TEXT("BloomCurrent"), TEXT("BloomMin"), TEXT("BloomMax"), TEXT("BloomPerShot") })
-		FindFProperty<FFloatProperty>(WeaponClass, Property)->SetPropertyValue_InContainer(Weapon, 0.0f);
 	if (!bLaser)
 	{
-		FindFProperty<FBoolProperty>(WeaponClass, TEXT("bInfiniteAmmo"))->SetPropertyValue_InContainer(Weapon, false);
-		FindFProperty<FIntProperty>(WeaponClass, TEXT("CurrentAmmo"))->SetPropertyValue_InContainer(Weapon, 10);
+		// 발사 직전 캐시된 Bloom 행을 다시 적용하므로 사전 스칼라 값만 0으로 만들어서는 산포를 통제할 수 없다.
+		FWallShotProbeAccess::ConfigureControlledShot(Weapon);
+		FWallShotProbeAccess::SetAttackGate(Weapon, 10, false);
 	}
 	const auto HasLaserShot = [&]()
 	{
@@ -327,6 +325,12 @@ bool FAutoTurretSightTest::RunTest(const FString& Parameters)
 		: Observer->StartAttackTarget(Target);
 	TestTrue(TEXT("Prepared aligned actual weapon accepts the shot"), bStarted);
 	TestTrue(TEXT("Accepted request produces an actual shot"), bLaser ? HasLaserShot() : Weapon->GetCurrentAmmo() < BeforeAmmo);
+	if (!bLaser)
+	{
+		const FWeaponShotSnapshot Shot = FWallShotProbeAccess::GetLastShot(Weapon);
+		TestTrue(TEXT("The fired rifle shot maintains the controlled direction"), Shot.Direction.Equals(Shot.BaseDirection));
+		TestTrue(TEXT("The fired rifle shot hits the exposed turret"), Shot.bHasImpact && Shot.HitActor.Get() == Target);
+	}
 	TestTrue(TEXT("Real hitscan applies authoritative damage to the exposed Head"), Target->GetCurrentHealth() < BeforeHealth);
 	Observer->StopCurrentAttack();
 	return true;

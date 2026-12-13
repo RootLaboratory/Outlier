@@ -84,8 +84,8 @@ bool FElevatorCheckpointIntegrationTest::RunTest(const FString& Parameters)
 		FTransform(FVector(3000.0, 0.0, 300.0)));
 	APartnerCharacter* Partner = World->SpawnActor<APartnerCharacter>(APartnerCharacter::StaticClass(),
 		FTransform(FVector(4000.0, 0.0, 300.0)));
-	APlayerController* ShooterPC = World->SpawnActor<APlayerController>();
-	APlayerController* PartnerPC = World->SpawnActor<APlayerController>();
+	APlayerController* ShooterPC = World->SpawnActor<AFirstPersonPlayerController>();
+	APlayerController* PartnerPC = World->SpawnActor<AFirstPersonPlayerController>();
 	AOutlierPlayerState* ShooterPS = World->SpawnActor<AOutlierPlayerState>();
 	AOutlierPlayerState* PartnerPS = World->SpawnActor<AOutlierPlayerState>();
 	FObjectProperty* PawnProperty = FindFProperty<FObjectProperty>(AController::StaticClass(), TEXT("Pawn"));
@@ -447,7 +447,7 @@ bool FRoomCheckpointSaveIntegrationTest::RunTest(const FString& Parameters)
 		FreshCheckpoint->CommitController = ShooterPC;
 		FreshCheckpoint->SetCombatRoomTag(RoomTag);
 
-		// 일반 PC도 저장 자격은 있지만 이벤트 Relay 수신자는 아니다. 폰/저장 상태는 준비된 채로 전달만 지연한다.
+		// 일반 PC도 저장 자격은 있지만 이벤트 Relay/BGM RPC 수신자는 아니다. 폰/저장 상태는 준비된 채로 전달만 지연한다.
 		APlayerController* UnreadyRecipient = bDelayRecipient ? World->SpawnActor<APlayerController>() : nullptr;
 		if (UnreadyRecipient)
 		{

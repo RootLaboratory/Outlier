@@ -218,17 +218,10 @@ bool FHackTargetPointDefaultsTest::RunTest(const FString& Parameters)
 		}
 		TestEqual(TEXT("Native hierarchy has exactly one target point"), TargetCount, 1);
 
-		if (AAutoTurret* Turret = Cast<AAutoTurret>(Actor))
-		{
-			TestTrue(TEXT("Turret target attaches to body mesh"), Target->GetAttachParent() == Turret->GetMesh());
-			TestEqual(TEXT("Turret target uses deployment neck bone"), Target->GetAttachSocketName(), FName(TEXT("TurretNeck")));
-		}
-		else
-		{
-			TestTrue(TEXT("Other targets attach to existing root"), Target->GetAttachParent() == Actor->GetRootComponent());
-			TestTrue(TEXT("Other default targets start at actor origin"),
-				HackInterface->GetHackTargetLocation().Equals(Actor->GetActorLocation(), PositionTolerance));
-		}
+		TestTrue(TEXT("Native targets attach to the root before a turret body mesh exists"),
+			Target->GetAttachParent() == Actor->GetRootComponent());
+		TestTrue(TEXT("Native default targets start at actor origin"),
+			HackInterface->GetHackTargetLocation().Equals(Actor->GetActorLocation(), PositionTolerance));
 		if (Actor->IsA<AInteractableSwitch>())
 		{
 			TestFalse(TEXT("General switch stays outside hack target types"), Hackable->IsHackTargetType());
@@ -261,6 +254,27 @@ bool FHackTargetPointDefaultsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Instance override survives registration"),
 			HackInterface->GetHackTargetLocation().Equals(CustomPoint->GetComponentLocation(), PositionTolerance));
 		TestTrue(TEXT("Target setup leaves gameplay tags unchanged"), Hackable->HackTags == OriginalTags);
+	}
+	for (const TCHAR* TurretPath : {
+		TEXT("/Game/Blueprints/Enemy/Turret/BP_RifleTurret.BP_RifleTurret_C"),
+		TEXT("/Game/Blueprints/Enemy/Turret/BP_LaserTurret.BP_LaserTurret_C")})
+	{
+		UClass* TurretClass = LoadClass<AAutoTurret>(nullptr, TurretPath);
+		if (!TestNotNull(TEXT("Production turret class"), TurretClass)) return false;
+		FActorSpawnParameters Spawn;
+		Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AAutoTurret* Turret = World->SpawnActor<AAutoTurret>(TurretClass, FTransform::Identity, Spawn);
+		if (!TestNotNull(TEXT("Production turret spawns"), Turret)) return false;
+		const UHackableComponent* Hackable = Turret->GetHackableComponent();
+		const USceneComponent* Target = Cast<USceneComponent>(Hackable->HackTargetPointReference.GetComponent(Turret));
+		if (!TestNotNull(TEXT("Production turret target resolves"), Target)) return false;
+		TestTrue(TEXT("Production turret target follows the body mesh"), Target->GetAttachParent() == Turret->GetMesh());
+		TestEqual(TEXT("Production turret target follows the deployment neck"),
+			Target->GetAttachSocketName(), FName(TEXT("TurretNeck")));
+		const FTransform TargetBefore = Target->GetComponentTransform();
+		Turret->GetWeaponMuzzleComponent(false)->AddLocalRotation(FRotator(15, 45, 0));
+		TestTrue(TEXT("Turret head rotation leaves the production target in place"),
+			Target->GetComponentTransform().Equals(TargetBefore, PositionTolerance));
 	}
 	return true;
 }

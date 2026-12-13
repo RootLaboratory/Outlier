@@ -8,12 +8,14 @@
 #include "FirstPerson/FirstPersonPlayerController.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "OutlierPlayerState.h"
 #include "UI/LocalPlayerUILayerSubsystem.h"
 #include "UI/UILayerGameplayTags.h"
 #include "DamageFeedbackLayer.h"
 #include "DamageFeedbackIndicator.h"
 #include "UObject/UnrealType.h"
 #include "MainUIBase.h"
+#include "Widgets/SOverlay.h"
 
 TFunction<void()> UDeveloperConvenienceTestWidget::OnInitialize;
 TFunction<void()> UDeveloperConvenienceTestWidget::OnConstruct;
@@ -40,7 +42,9 @@ bool FDeveloperConvenienceWidgetLifecycleTest::RunTest(const FString& Parameters
 	(void)Parameters;
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	if (!TestNotNull(TEXT("Widget world"), World)) return false;
-	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	const TSharedRef<SOverlay> ViewportOverlay = SNew(SOverlay);
 	World->InitializeActorsForPlay(FURL());
 	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); World->RemoveFromRoot(); };
 	UGameInstance* Instance = NewObject<UGameInstance>(GEngine);
@@ -49,6 +53,8 @@ bool FDeveloperConvenienceWidgetLifecycleTest::RunTest(const FString& Parameters
 	Controller->PlayerInput = NewObject<UEnhancedPlayerInput>(Controller);
 	auto* Viewport = NewObject<UDeveloperConvenienceTestViewport>(GEngine);
 	Viewport->SetContext(World, Instance);
+	Viewport->SetViewportOverlayWidget(nullptr, ViewportOverlay);
+	WorldContext.GameViewport = Viewport;
 	ULocalPlayer* Player = NewObject<ULocalPlayer>(GEngine);
 	Controller->Player = Player;
 	Player->PlayerController = Controller;
@@ -137,7 +143,9 @@ bool FDeveloperConvenienceHitPresentationTest::RunTest(const FString& Parameters
 	{
 		return false;
 	}
-	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	const TSharedRef<SOverlay> ViewportOverlay = SNew(SOverlay);
 	World->InitializeActorsForPlay(FURL());
 	ON_SCOPE_EXIT
 	{
@@ -151,6 +159,8 @@ bool FDeveloperConvenienceHitPresentationTest::RunTest(const FString& Parameters
 	Controller->PlayerInput = NewObject<UEnhancedPlayerInput>(Controller);
 	auto* Viewport = NewObject<UDeveloperConvenienceTestViewport>(GEngine);
 	Viewport->SetContext(World, Instance);
+	Viewport->SetViewportOverlayWidget(nullptr, ViewportOverlay);
+	WorldContext.GameViewport = Viewport;
 	ULocalPlayer* Player = NewObject<ULocalPlayer>(GEngine);
 	Controller->Player = Player;
 	Player->PlayerController = Controller;
@@ -173,6 +183,10 @@ bool FDeveloperConvenienceHitPresentationTest::RunTest(const FString& Parameters
 	MainUI->DamageFeedbackLayer = CreateWidget<UDamageFeedbackLayer>(Controller, FeedbackClass);
 	MainUI->SetVisibility(ESlateVisibility::Collapsed);
 	Controller->ShooterUIInstance = MainUI;
+	AOutlierPlayerState* PlayerState = World->SpawnActor<AOutlierPlayerState>();
+	if (!TestNotNull(TEXT("Controller player state"), PlayerState)) return false;
+	Controller->PlayerState = PlayerState;
+	PlayerState->SetOwner(Controller);
 	APawn* FirstPawn = World->SpawnActor<APawn>();
 	Controller->Possess(FirstPawn);
 	Controller->ClientShowDeveloperConvenienceHit_Implementation(FirstPawn, FVector(100.0f, 0.0f, 0.0f));

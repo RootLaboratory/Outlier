@@ -386,7 +386,10 @@ bool FEnemyChargePoolExplosionRepeatedDamageTest::RunTest(const FString& Paramet
 	Fixture.World->GetPhysicsScene()->Flush();
 	constexpr float ExpectedDamage = 16; // 20 * (1 - 200 / 1000), 고정 거리의 선형 감쇠.
 
-	for (int32 LeaseIndex = 0; LeaseIndex < 3; ++LeaseIndex)
+	constexpr int32 LeaseCount = 3;
+	AddExpectedMessagePlain(TEXT("[ExplosionComponent] DetonateAt rejected: already detonated."),
+		ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, LeaseCount);
+	for (int32 LeaseIndex = 0; LeaseIndex < LeaseCount; ++LeaseIndex)
 	{
 		const int32 Generation = 200 + LeaseIndex;
 		if (!TestTrue(TEXT("Each lease reuses the same production actor"), Fixture.Lease(Generation))) return false;

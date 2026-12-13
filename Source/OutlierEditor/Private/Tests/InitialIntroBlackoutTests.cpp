@@ -7,7 +7,7 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
-#include "Slate/SGameLayerManager.h"
+#include "Widgets/SOverlay.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutlierInitialIntroBlackoutRecoveryTest,
 	"Outlier.Cinematic.InitialIntro.BlackoutRecovery",
@@ -21,12 +21,12 @@ bool FOutlierInitialIntroBlackoutRecoveryTest::RunTest(const FString& Parameters
 	UGameOverPauseTestLocalPlayer* Local = NewObject<UGameOverPauseTestLocalPlayer>(GEngine);
 	Local->TestWorld = World;
 	Local->ViewportClient = NewObject<UGameViewportClient>(GEngine);
-	// 실제 플레이어별 Slate 슬롯에 붙인다. 카메라나 Controller가 없어도 화면 가림이 살아야 한다.
-	TSharedRef<SGameLayerManager> Layers = SNew(SGameLayerManager);
-	Local->ViewportClient->SetGameLayerManager(Layers);
+	// 월드 전환 동안 유지되는 뷰포트 Overlay에 실제 화면 가림을 붙인다.
+	const TSharedRef<SOverlay> Overlay = SNew(SOverlay);
+	Local->ViewportClient->SetViewportOverlayWidget(nullptr, Overlay);
 	UOutlierCinematicSubsystem* Intro = NewObject<UOutlierCinematicSubsystem>(Local);
 	Intro->BeginInitialIntroBlackout();
-	TestTrue(TEXT("Blackout attaches without a controller or camera"), Intro->HasInitialIntroBlackout());
+	if (!TestTrue(TEXT("Blackout attaches without a controller or camera"), Intro->HasInitialIntroBlackout())) return false;
 	const TSharedPtr<SWidget> FirstCover = Intro->InitialIntroBlackoutWidget;
 	Intro->BeginInitialIntroBlackout();
 	TestTrue(TEXT("Repeated begin keeps the existing viewport slot"), FirstCover == Intro->InitialIntroBlackoutWidget);

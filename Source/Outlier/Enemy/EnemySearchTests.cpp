@@ -738,7 +738,7 @@ bool FEnemyPerceptionGoalTest::RunTest(const FString& Parameters)
 		AEnemyAIController* DroneController = Fixture.World->SpawnActor<AEnemyAIController>();
 		if (!TestNotNull(TEXT("Drone exists"), Drone) || !DroneController) return false;
 		DroneController->Possess(Drone);
-		if (!TestTrue(TEXT("Charge commits"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 10.0f, 100.0f, 1000.0f))) return false;
+		if (!TestTrue(TEXT("Charge commits"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 2.0f, 100.0f, 1000.0f))) return false;
 		TestTrue(TEXT("Charge can hear"), Drone->RecordHeardNoise(Source, FVector(100, 0, 300), Fixture.World->GetTimeSeconds()));
 		TestEqual(TEXT("Noise cannot replace committed intent"), Drone->GetPerceptionGoal().Type, EEnemyPerceptionGoalType::CommittedAction);
 		TestTrue(TEXT("Charge remains committed"), Drone->IsSelfDestructCommitted());
@@ -3106,7 +3106,7 @@ bool FEnemyNearNoiseFacingTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(TEXT("Drone"), Drone) || !TestNotNull(TEXT("Drone AI"), DroneAI)) return false;
 		DroneAI->Possess(Drone);
 		Drone->EnterCombatFromRoom(FVector::ZeroVector, false);
-		TestTrue(TEXT("Charge commits"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 10.0f, 100.0f, 1000.0f));
+		TestTrue(TEXT("Charge commits"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 2.0f, 100.0f, 1000.0f));
 		TestTrue(TEXT("Committed drone receives nearby sound"), Drone->RecordHeardNoise(Source, FVector(-200, 0, 0), Fixture.World->GetTimeSeconds()));
 		DroneAI->UpdateControlRotation(1.0f / 32.0f);
 		TestTrue(TEXT("Charge remains committed"), Drone->IsSelfDestructCommitted());

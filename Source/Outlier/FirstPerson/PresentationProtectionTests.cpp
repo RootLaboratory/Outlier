@@ -35,10 +35,10 @@ struct FPresentationProtectionTestWorld
 	~FPresentationProtectionTestWorld()
 	{
 		if (!World) return;
-		World->BeginTearingDown();
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
 		if (Instance) Instance->Shutdown();
 		GEngine->DestroyWorldContext(World);
-		World->DestroyWorld(false);
 		World->RemoveFromRoot();
 	}
 };

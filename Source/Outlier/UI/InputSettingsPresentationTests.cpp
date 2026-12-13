@@ -282,7 +282,8 @@ struct FInputSettingsPresentationTestAccess
 			Test.TestFalse(TEXT("Stale flight selector click is rejected"),
 				FlightRow->CycleMode(Settings->GetInputSettingsContextRevision() - 1));
 			Click(FlightRow->SprintModeRightButton);
-			Test.TestEqual(TEXT("Right button shows free move"), FlightRow->SprintModeText->GetText().ToString(), FString(TEXT("자유이동")));
+			Test.TestEqual(TEXT("Right button shows free move"), FlightRow->SprintModeText->GetText().ToString(),
+				NSLOCTEXT("SettingInput", "PartnerFlightFreeMove", "자유 이동").ToString());
 			Page->RebuildKeyboardFocusTargets();
 			Page->CurrentFocusedIndex = Page->KeyboardFocusTargets.IndexOfByKey(FlightRow->GetKeyboardFocusTarget());
 			if (Test.TestTrue(TEXT("Flight selector participates in keyboard navigation"), Page->CurrentFocusedIndex != INDEX_NONE))

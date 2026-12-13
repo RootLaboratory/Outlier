@@ -15,6 +15,7 @@
 #include "Misc/AutomationTest.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Network/OutlierArenaSubsystem.h"
+#include "OutlierArenaSettings.h"
 #include "OutlierPlayerState.h"
 #include "Interaction/Level1SuitUpgradeDoor.h"
 #include "Room/RoomTagComponent.h"
@@ -96,13 +97,15 @@ bool FLevel1SuitUpgradeDoorTest::RunTest(const FString& Parameters)
 			++CombatStartCount;
 		}
 	};
-	UEnemyPoolDefinition* PoolDefinition = NewObject<UEnemyPoolDefinition>(World);
+	const TStrongObjectPtr<UEnemyPoolDefinition> PoolDefinition(NewObject<UEnemyPoolDefinition>(World));
 	FEnemyPoolEntry& PoolEntry = PoolDefinition->Entries.AddDefaulted_GetRef();
 	PoolEntry.EnemyClass = AEnemyBase::StaticClass();
 	PoolEntry.PrewarmCount = 1;
 	PoolEntry.MaxCount = 1;
-	TestTrue(TEXT("First Wave Enemy pool is ready"),
-		World->GetSubsystem<UEnemyPoolSubsystem>()->PrewarmPool(PoolDefinition));
+	TGuardValue<TSoftObjectPtr<UEnemyPoolDefinition>> ScopedPoolDefinition(
+		GetMutableDefault<UOutlierArenaSettings>()->EnemyPoolDefinition, TSoftObjectPtr<UEnemyPoolDefinition>(PoolDefinition.Get()));
+	UEnemyPoolSubsystem* Pool = World->GetSubsystem<UEnemyPoolSubsystem>();
+	TestTrue(TEXT("First Wave Enemy pool is ready"), Pool->PrewarmPool(PoolDefinition.Get()));
 	ARoomVolume* Room = World->SpawnActorDeferred<ARoomVolume>(
 		ARoomVolume::StaticClass(), FTransform::Identity);
 	UCurveFloat* Curve = NewObject<UCurveFloat>(GetTransientPackage());
@@ -322,6 +325,7 @@ bool FLevel1SuitUpgradeDoorTest::RunTest(const FString& Parameters)
 	AdvanceDelay(0.02f);
 	TestEqual(TEXT("Successful upgrade save reserves combat before delayed spawning"),
 		Combat->GetRoomState(RoomTag), ERoomCombatState::Combat);
+	TestEqual(TEXT("The first wave spawns its pooled enemy after the delay"), Pool->GetLeasedCount(AEnemyBase::StaticClass()), 1);
 	TestEqual(TEXT("Door starts the sequence once"), CombatStartCount, 1);
 	UOutlierSaveSubSystem* Save = GameInstance->GetSubsystem<UOutlierSaveSubSystem>();
 	TestTrue(TEXT("Open door progress is recorded for restore"),
@@ -351,6 +355,7 @@ bool FLevel1SuitUpgradeDoorTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Restored sequence blocks exits before delayed spawning"), Combat->IsExitBlocked(RoomTag));
 	AdvanceDelay(3.01f);
 	TestEqual(TEXT("Restored open door resumes combat once"), CombatStartCount, 2);
+	TestEqual(TEXT("The restored wave spawns from the reconfigured pool"), Pool->GetLeasedCount(AEnemyBase::StaticClass()), 1);
 	World->GetSubsystem<UOutlierArenaSubsystem>()->OnArenaGameplayReady.Broadcast(NextGeneration);
 	TestEqual(TEXT("Duplicate ready signal does not restart combat"), CombatStartCount, 2);
 
@@ -702,6 +707,7 @@ bool FLevel1SuitUpgradeDoorTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Main fight waits for the full spawn delay"), Combat->GetAliveEnemyCount(RoomTag), 0);
 	AdvanceDelay(0.02f);
 	TestEqual(TEXT("Main fight starts exactly once"), CombatStartCount, BeforeMainStart + 1);
+	TestEqual(TEXT("The main fight spawns its pooled enemy after the delay"), Pool->GetLeasedCount(AEnemyBase::StaticClass()), 1);
 	TestEqual(TEXT("Main fight starts Phase1 instead of replaying Phase0"),
 		Combat->GetCurrentCombatPhaseIndex(RoomTag), 1);
 

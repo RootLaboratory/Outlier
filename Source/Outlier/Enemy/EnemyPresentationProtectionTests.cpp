@@ -52,7 +52,7 @@ bool FEnemyPresentationProtectionTest::RunTest(const FString& Parameters)
 		TSoftObjectPtr<UWorld>(World));
 	ON_SCOPE_EXIT
 	{
-		World->BeginTearingDown();
+		World->EndPlay(EEndPlayReason::Quit);
 		World->DestroyWorld(false);
 		Instance->Shutdown();
 		GEngine->DestroyWorldContext(World);
@@ -71,13 +71,19 @@ bool FEnemyPresentationProtectionTest::RunTest(const FString& Parameters)
 	AShooterCharacter* OtherTarget = World->SpawnActor<AShooterCharacter>(ShooterClass, FTransform(FVector(900, 300, 200)), Spawn);
 	AEnemyBase* Enemy = World->SpawnActor<AEnemyBase>(EnemyClass, FTransform(FVector(0, 0, 200)), Spawn);
 	AEnemyAIController* AI = Enemy ? Cast<AEnemyAIController>(Enemy->GetController()) : nullptr;
-	if (!AI) AI = World->SpawnActor<AEnemyAIController>();
+	if (!AI && Enemy)
+	{
+		AI = World->SpawnActor<AEnemyAIController>();
+		if (AI)
+		{
+			AI->Possess(Enemy);
+		}
+	}
 	AActor* Owner = World->SpawnActor<AActor>();
 	if (!Target || !OtherTarget || !Enemy || !AI || !Owner) return false;
 	Enemy->GetOutlierAbilitySystemComponent()->InitializeVitalityToSelf(100.0f);
 	const FGameplayTag Room = FGameplayTag::RequestGameplayTag(TEXT("Room.Level01.1"));
 	Enemy->GetRoomTagComp()->AssignDefaultRoomTag(Room);
-	AI->Possess(Enemy);
 	UEnemyRoomSubsystem* Rooms = World->GetSubsystem<UEnemyRoomSubsystem>();
 	Rooms->RegisterEnemy(Enemy);
 	Rooms->SetActiveRoomTargetForTesting(Room, FVector::ZeroVector, false);

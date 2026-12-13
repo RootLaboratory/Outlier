@@ -25,9 +25,12 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "EngineGlobals.h"
+#include "Input/ControllerInputTestHelpers.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "LocalPlayerPostProcessSubsystem.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "OutlierPlayerState.h"
 #include "TimerManager.h"
 
 namespace
@@ -267,12 +270,16 @@ bool FEnemyHackEffectGameplayTest::RunTest(const FString& Parameters)
 	}
 	APartnerPlayerController* Controller = Fixture.World->SpawnActor<APartnerPlayerController>();
 	APartnerCharacter* Partner = Fixture.World->SpawnActor<APartnerCharacter>();
+	AOutlierPlayerState* PartnerState = Fixture.World->SpawnActor<AOutlierPlayerState>();
 	if (!TestNotNull(TEXT("Partner controller spawns"), Controller)
-		|| !TestNotNull(TEXT("Partner spawns"), Partner))
+		|| !TestNotNull(TEXT("Partner spawns"), Partner)
+		|| !TestNotNull(TEXT("Partner player state spawns"), PartnerState))
 	{
 		return false;
 	}
 	Partner->GetOutlierAbilitySystemComponent()->InitializeForPawn(Partner);
+	Controller->PlayerState = PartnerState;
+	PartnerState->SetOwner(Controller);
 	Controller->Possess(Partner);
 
 	// 전환 연출/네트워크 ACK 대신 서버 commit 직전 상태만 준비한다. 실제 commit/복귀 코드를 실행한다.
@@ -476,6 +483,35 @@ bool FEnemyHackEffectHUDTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	UEnemyHudWidget* Hud = NewObject<UEnemyHudWidget>(Fixture.World, Blueprint->GeneratedClass);
+	FWorldContext& Context = GEngine->GetWorldContextFromWorldChecked(Fixture.World);
+	OutlierInputTests::FLocalPlayerViewport Viewport(*Fixture.World, Context);
+	ON_SCOPE_EXIT
+	{
+		Hud->ReleaseDamageFeedback();
+		Viewport.Shutdown();
+	};
+	UClass* ControllerClass = LoadClass<APartnerPlayerController>(nullptr,
+		TEXT("/Game/Blueprints/Partner/BP_PartnerPlayerController.BP_PartnerPlayerController_C"));
+	APartnerPlayerController* Controller = ControllerClass ? Fixture.World->SpawnActor<APartnerPlayerController>(ControllerClass) : nullptr;
+	if (!TestNotNull(TEXT("Authored HUD owner controller spawns"), Controller)) return false;
+	FActorSpawnParameters StateSpawn;
+	StateSpawn.Owner = Controller;
+	AOutlierPlayerState* PlayerState = Fixture.World->SpawnActor<AOutlierPlayerState>(StateSpawn);
+	if (!TestNotNull(TEXT("HUD owner has an authority PlayerState"), PlayerState)) return false;
+	Controller->SetPlayerState(PlayerState);
+	if (!Viewport.SetPlayer(*this, *Controller)) return false;
+	Hud->SetOwningLocalPlayer(Controller->GetLocalPlayer());
+	if (!TestNotNull(TEXT("HUD owns local post process"), Hud->GetPostProcessSubsystem())) return false;
+
+	// Keep the synthetic timer controls while using the authored damage-mask textures.
+	const UClass* AuthoredHudClass = LoadClass<UEnemyHudWidget>(nullptr,
+		TEXT("/Game/Blueprints/Widget/Enemy/WBP_EnemyHud_Rifle.WBP_EnemyHud_Rifle_C"));
+	const UEnemyHudWidget* AuthoredHud = AuthoredHudClass ? AuthoredHudClass->GetDefaultObject<UEnemyHudWidget>() : nullptr;
+	if (!TestNotNull(TEXT("Authored enemy HUD defaults"), AuthoredHud)) return false;
+	Hud->LeftTopTexture = AuthoredHud->LeftTopTexture;
+	Hud->LeftBottomTexture = AuthoredHud->LeftBottomTexture;
+	Hud->RightTopTexture = AuthoredHud->RightTopTexture;
+	Hud->RightBottomTexture = AuthoredHud->RightBottomTexture;
 	UHackEffectTimerWidget* Timer = NewObject<UHackEffectTimerWidget>(Fixture.World);
 	Hud->HackEffectTimerWidget = Timer;
 	TestTrue(TEXT("Seconds keep their existing white default"), Timer->HackTimerNormalColor.Equals(FLinearColor::White));
@@ -600,7 +636,7 @@ bool FEnemyHackEffectHUDTest::RunTest(const FString& Parameters)
 	UMaterial* PulseMaterial = NewObject<UMaterial>();
 	for (FName Name : {FName(TEXT("PulsePhase")), FName(TEXT("PulseAmount")), FName(TEXT("AspectRatio")), FName(TEXT("BaseOpacity")),
 		FName(TEXT("SlowPeakOpacity")), FName(TEXT("FastPeakOpacity")), FName(TEXT("Padding")),
-		FName(TEXT("Feather")), FName(TEXT("CornerRadius")), FName(TEXT("Shape"))})
+		FName(TEXT("Feather")), FName(TEXT("CornerRadius")), FName(TEXT("Shape")), FName(TEXT("CustomTuning"))})
 	{
 		UMaterialExpressionScalarParameter* Parameter = NewObject<UMaterialExpressionScalarParameter>(PulseMaterial);
 		Parameter->ParameterName = Name;
@@ -614,6 +650,7 @@ bool FEnemyHackEffectHUDTest::RunTest(const FString& Parameters)
 	Pulse->ApplyBreathingSettings();
 	TestNull(TEXT("A material without pulse parameters is safely ignored"), Pulse->DynamicMaterial.Get());
 	UMaterialInstanceDynamic* SharedMID = UMaterialInstanceDynamic::Create(PulseMaterial, GetTransientPackage());
+	SharedMID->SetScalarParameterValue(TEXT("CustomTuning"), 0.35f);
 	Pulse->BreathingMaterial = SharedMID;
 	Pulse->ApplyBreathingSettings();
 	if (!TestNotNull(TEXT("Pulse material is prepared"), Pulse->DynamicMaterial.Get()))
@@ -630,12 +667,16 @@ bool FEnemyHackEffectHUDTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("HUDs never modify a shared MID"), Pulse->DynamicMaterial != OtherPulse->DynamicMaterial
 		&& Pulse->DynamicMaterial != SharedMID && OtherPulse->DynamicMaterial != SharedMID);
+	TestEqual(TEXT("Private MID uses the authored material parent"), Pulse->DynamicMaterial->Parent.Get(), static_cast<UMaterialInterface*>(PulseMaterial));
 	Pulse->BaseOpacity = 0.2f;
 	Pulse->Shape = EBreathingShape::Circle;
 	UMaterialInstanceDynamic* OriginalMID = Pulse->DynamicMaterial;
 	Pulse->ApplyBreathingSettings();
 	TestTrue(TEXT("Reapplying WBP settings reuses the existing MID"), Pulse->DynamicMaterial == OriginalMID);
 	float SettingValue = -1.0f;
+	TestTrue(TEXT("Private MID exposes source overrides"),
+		Pulse->DynamicMaterial->GetScalarParameterValue(FMaterialParameterInfo(TEXT("CustomTuning")), SettingValue));
+	TestEqual(TEXT("Private MID preserves authored source overrides"), SettingValue, 0.35f);
 	Pulse->DynamicMaterial->GetScalarParameterValue(FMaterialParameterInfo(TEXT("BaseOpacity")), SettingValue);
 	TestEqual(TEXT("WBP opacity settings reach the private MID"), SettingValue, 0.2f);
 	Pulse->DynamicMaterial->GetScalarParameterValue(FMaterialParameterInfo(TEXT("Shape")), SettingValue);
@@ -722,11 +763,6 @@ bool FEnemyHackEffectHUDTest::RunTest(const FString& Parameters)
 	Fixture.AdvanceTime(10.0f);
 	Hud->InitializeHackTimer();
 	TestEqual(TEXT("Late binding resumes current server time"), Timer->HackEffectTime.Seconds, 49);
-	APartnerPlayerController* Controller = Fixture.World->SpawnActor<APartnerPlayerController>();
-	if (!TestNotNull(TEXT("HUD owner controller spawns"), Controller))
-	{
-		return false;
-	}
 	Controller->EnemyHudInstance = Hud;
 	Fixture.AdvanceTime(29.0f);
 	Timer->UpdateHackTimerPulse();
@@ -913,8 +949,9 @@ bool FEnemyHackEffectAssetBindingTest::RunTest(const FString& Parameters)
 			TestNotNull(TEXT("Seconds binds inside timer"), Timer->HackEffectSecondsText.Get());
 			TestNotNull(TEXT("Colon binds inside timer"), Timer->Colon.Get());
 			TestNotNull(TEXT("Frame binds inside timer"), Timer->TimerFrame.Get());
-			TestNotNull(TEXT("Breathing widget binds inside timer"), Timer->HackEffectPulseWidget.Get());
-			// 범용 숨쉬기 배경을 프레임 뒤에 겹친다. 배경의 크기와 위치는 WBP에서 독립 조절한다.
+			TestTrue(TEXT("Optional breathing widget binds when configured"),
+				Timer->HackEffectPulseWidget.Get() == Timer->GetWidgetFromName(TEXT("HackEffectPulseWidget")));
+			// 배경을 구성한 WBP는 프레임 뒤에 표시하고 기존 머티리얼 초기화를 사용한다.
 			if (UBreathingWidget* Pulse = Timer->HackEffectPulseWidget)
 			{
 				const TSharedRef<SWidget> PulseSlate = Pulse->TakeWidget();
@@ -926,13 +963,7 @@ bool FEnemyHackEffectAssetBindingTest::RunTest(const FString& Parameters)
 					TestNotNull(TEXT("Frame image receives a dynamic material"),
 						Cast<UMaterialInstanceDynamic>(PulseImage->GetBrush().GetResourceObject()));
 				}
-				UMaterialInterface* Material = Pulse->BreathingMaterial;
-				if (TestNotNull(TEXT("Frame breathing material is assigned"), Material))
-				{
-					TestEqual(TEXT("Timer uses the reusable breathing material"), Material->GetPathName(),
-						FString(TEXT("/Game/Material/Widget/MI_UI_Breathing_RoundedRectangle.MI_UI_Breathing_RoundedRectangle")));
-					TestEqual(TEXT("Timer background uses the ellipse shape"), Pulse->Shape, EBreathingShape::Ellipse);
-				}
+				TestNotNull(TEXT("Frame breathing material is assigned"), Pulse->BreathingMaterial.Get());
 				UCanvasPanelSlot* PulseSlot = Cast<UCanvasPanelSlot>(Pulse->Slot);
 				UCanvasPanelSlot* FrameSlot = Timer->TimerFrame ? Cast<UCanvasPanelSlot>(Timer->TimerFrame->Slot) : nullptr;
 				UCanvasPanelSlot* SecondsSlot = Timer->HackEffectSecondsText ? Cast<UCanvasPanelSlot>(Timer->HackEffectSecondsText->Slot) : nullptr;

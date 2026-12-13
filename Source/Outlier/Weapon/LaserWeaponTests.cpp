@@ -6,9 +6,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
-#include "Engine/SkeletalMeshSocket.h"
 #include "Engine/World.h"
-#include "ReferenceSkeleton.h"
 #include "GameFramework/Character.h"
 #include "TimerManager.h"
 #include "Weapon/LaserWeapon.h"
@@ -129,38 +127,51 @@ bool FOutlierLaserWeaponPresentationTest::RunTest(const FString& Parameters)
 	FRotator ViewRotation;
 	Controller->GetPlayerViewPoint(ViewLocation, ViewRotation);
 	// 카메라는 +X를 보고 있어도 실제 소켓이 +Y를 향하면 그 방향으로 발사해야 한다.
-	USkeletalMesh* Mesh = NewObject<USkeletalMesh>(Weapon);
+	UClass* PistolClass = LoadClass<ARangedWeaponBase>(nullptr,
+		TEXT("/Game/Blueprints/Weapon/BP_Pistol.BP_Pistol_C"));
+	UClass* LaserClass = LoadClass<ALaserWeapon>(nullptr,
+		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerLaser.BP_PartnerLaser_C"));
+	if (!TestNotNull(TEXT("Authored fixture pistol"), PistolClass)
+		|| !TestNotNull(TEXT("Authored laser configuration"), LaserClass))
 	{
-		FReferenceSkeletonModifier Modifier(Mesh->GetRefSkeleton(), nullptr);
-		Modifier.Add(FMeshBoneInfo(TEXT("root"), TEXT("root"), INDEX_NONE), FTransform::Identity);
+		return false;
 	}
-	USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(Mesh);
-	Socket->SocketName = TEXT("Muzzle");
-	Socket->BoneName = TEXT("root");
-	Mesh->GetMeshOnlySocketList().Add(Socket);
-	USkeletalMeshSocket* ChargeSocket = NewObject<USkeletalMeshSocket>(Mesh);
-	ChargeSocket->SocketName = TEXT("ChargeAnchor");
-	ChargeSocket->BoneName = TEXT("root");
-	ChargeSocket->RelativeLocation = FVector(20.0f, 0.0f, 0.0f);
-	Mesh->GetMeshOnlySocketList().Add(ChargeSocket);
-	Mesh->RebuildSocketMap();
-	Weapon->ThirdPersonWeaponMesh->SetSkeletalMeshAsset(Mesh);
-	Weapon->ThirdPersonWeaponMesh->SetWorldLocationAndRotation(ViewLocation + FVector(0.0f, 50.0f, 0.0f), FRotator(0.0f, 90.0f, 0.0f));
+	const ARangedWeaponBase* Pistol = PistolClass->GetDefaultObject<ARangedWeaponBase>();
+	USkeletalMeshComponent* MuzzleMesh = Weapon->ThirdPersonWeaponMesh;
+	MuzzleMesh->SetSkeletalMeshAsset(Pistol->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
+	Weapon->WeaponAudioContextTag = LaserClass->GetDefaultObject<ALaserWeapon>()->WeaponAudioContextTag;
+	const FName MuzzleSocket = Pistol->GetMuzzleSocketName();
+	const FName ChargeSocket = Pistol->GetLeftHandIKSocketName();
+	Weapon->MuzzleSocketName = MuzzleSocket;
+	if (!TestTrue(TEXT("Fixture has distinct authored muzzle and charge sockets"),
+		ChargeSocket != MuzzleSocket && MuzzleMesh->GetSocketByName(MuzzleSocket) && MuzzleMesh->GetSocketByName(ChargeSocket))
+		|| !TestTrue(TEXT("Fixture uses the authored laser audio context"), Weapon->WeaponAudioContextTag.IsValid()))
+	{
+		return false;
+	}
+	const auto AimWeaponSocket = [&](FName Socket)
+	{
+		const FQuat SocketRotation = MuzzleMesh->GetSocketTransform(Socket, RTS_Component).GetRotation();
+		MuzzleMesh->SetWorldLocationAndRotation(ViewLocation + FVector(0.0f, 50.0f, 0.0f),
+			FRotator(0.0f, 90.0f, 0.0f).Quaternion() * SocketRotation.Inverse());
+	};
+	AimWeaponSocket(MuzzleSocket);
 	FTransform ShotTransform;
 	if (!TestTrue(TEXT("Laser resolves an actual socket"), Weapon->ResolveShotTransform(NAME_None, ShotTransform))) return false;
 	TestTrue(TEXT("Socket forward overrides camera direction"), ShotTransform.GetUnitAxis(EAxis::X).Equals(FVector::RightVector, 0.001));
 	ULaserWeaponFeedbackDefinition* Feedback = NewObject<ULaserWeaponFeedbackDefinition>(Weapon);
 	Feedback->ChargeEffect = NewObject<UTrailEffectDefinition>(Feedback);
-	Feedback->ChargeEffect->AttachSocketName = TEXT("ChargeAnchor");
+	Feedback->ChargeEffect->AttachSocketName = ChargeSocket;
 	Weapon->FeedbackDefinition = Feedback;
 	USkeletalMeshComponent* ResolvedComponent = nullptr;
 	FName ResolvedSocket;
 	TestTrue(TEXT("Charge and shot share the configured socket"),
 		Weapon->ResolveLaserMuzzle(NAME_None, ResolvedComponent, ResolvedSocket, ShotTransform)
-		&& ResolvedSocket == TEXT("ChargeAnchor"));
+		&& ResolvedSocket == ChargeSocket);
 	Feedback->ChargeEffect->AttachSocketName = TEXT("MissingSocket");
 	TestFalse(TEXT("Missing socket cannot fall back to camera fire"), Weapon->ResolveShotTransform(NAME_None, ShotTransform));
-	Feedback->ChargeEffect->AttachSocketName = TEXT("ChargeAnchor");
+	Feedback->ChargeEffect->AttachSocketName = ChargeSocket;
+	AimWeaponSocket(ChargeSocket);
 	Weapon->ResolveShotTransform(NAME_None, ShotTransform);
 	TestFalse(TEXT("Laser uses only its Charge/Trail/Impact presentation"), Weapon->ShouldPlayDefaultFireFX());
 	const FVector ShotStart = ShotTransform.GetLocation();
