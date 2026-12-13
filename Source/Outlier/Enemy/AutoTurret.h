@@ -249,6 +249,10 @@ public:
 	void PlayFireMontage();
 	void StopFireMontage();
 
+#if !UE_BUILD_SHIPPING
+	void ConfigureArenaCapacityWave(FGameplayTag RoomTag, FName TurretId);
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAutoTurretAimPolicyTest;
 	friend class FEnemyVisibleTurretTargetTest;

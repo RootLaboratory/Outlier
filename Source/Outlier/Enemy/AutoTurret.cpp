@@ -193,6 +193,17 @@ void AAutoTurret::BeginPlay()
 	bPersistentTurretIdRegistered = false;
 }
 
+#if !UE_BUILD_SHIPPING
+void AAutoTurret::ConfigureArenaCapacityWave(FGameplayTag RoomTag, FName TurretId)
+{
+	check(HasAuthority() && !HasActorBegunPlay());
+	GetRoomTagComp()->AssignDefaultRoomTag(RoomTag);
+	CombatPhaseIndex = 0;
+	WaveIndex = 0;
+	PersistentTurretId = TurretId;
+}
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 void AAutoTurret::ConfigureWaveRegistrationForTesting(
 	FGameplayTag InRoomTag,

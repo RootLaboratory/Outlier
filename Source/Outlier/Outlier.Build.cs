@@ -46,6 +46,7 @@ public class Outlier : ModuleRules
         {
             "ImageCore",
             "ImageWrapper",
+            "NavigationSystem",
             "RenderCore",
             "RHI",
             "SlateCore",

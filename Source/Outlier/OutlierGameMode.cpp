@@ -1,6 +1,7 @@
 #include "OutlierGameMode.h"
 #include "Logging/OutlierLog.h"
 #include "OutlierGameInstance.h"
+#include "Network/OutlierArenaCapacityBots.h"
 #include "Network/OutlierGenerationNetworkProbe.h"
 #include "Outlier.h"
 #include "Drone/Partner/PartnerCharacter.h"
@@ -1694,6 +1695,11 @@ void AOutlierGameMode::HandlePlayerDeath(AShooterCharacter* Character)
 	// 사망 Pawn을 Controller에서 분리하지 않는다. 분리하면 시점이 Controller로 넘어가 3인칭 메시가
 	// 드러나고 사망 PP가 그 위에 재생된다. 입력·이동·전투·AI 타겟은 IsDead()로 막히고,
 	// 정리는 HandleDeadTagChanged가 처리한다. 리스폰 시 기존 Pawn 파괴/새 Possess로 교체된다.
+
+#if !UE_BUILD_SHIPPING
+	// The benchmark owns the next gameplay generation for its connectionless fixture.
+	if (ArenaCapacityBots::ManagesProxyDeath(*Character)) return;
+#endif
 
 	// 프로세스 종류로 미리 자르지 않는다. ArenaWorker는 이제 실제 두 플레이어가 플레이하는
 	// 프로세스라, IsArenaWorkerProcess()로 끊으면 dedi에서만 PreSetLoadWidget이 안 뜨고
