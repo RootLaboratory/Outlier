@@ -315,7 +315,7 @@ void UOutlierAudioSubsystem::HandleVoiceWorldCleanup(UWorld* World, bool bSessio
 	ReleaseMusicPreloadsForWorld(World);
 	for (auto& Pair : PendingPlaysByType)
 	{
-		Pair.Value.RemoveAll([World](const auto& Item) { return Item.Key.OriginWorld.Get() == World; });
+		Pair.Value.RemoveAll([World](const auto& Item) { return Item.Request.OriginWorld.Get() == World; });
 	}
 	for (auto& Pair : PendingResolvedPlaysByType)
 	{
@@ -323,7 +323,7 @@ void UOutlierAudioSubsystem::HandleVoiceWorldCleanup(UWorld* World, bool bSessio
 	}
 	for (auto& Pair : PendingSurfaceSelectionsBySound)
 	{
-		Pair.Value.RemoveAll([World](const auto& Item) { return Item.Key.OriginWorld.Get() == World; });
+		Pair.Value.RemoveAll([World](const auto& Item) { return Item.Request.OriginWorld.Get() == World; });
 	}
 	if (World && World->GetGameInstance() == GetGameInstance()) PendingLegacySounds.Reset();
 	if (World && World->GetGameInstance() == GetGameInstance() && !bFrontendMusic)
@@ -765,16 +765,53 @@ void UOutlierAudioSubsystem::IngestBank(UOutlierAudioBank* Bank)
 		*Bank->TypeTag.ToString());*/
 }
 
+UOutlierAudioSubsystem::FDeferredAudioRequest::FDeferredAudioRequest(
+	const FOutlierAudioPlayRequest& InRequest, const FOutlierAudioExecutionPolicy& InPolicy, UWorld* World)
+	: Request(InRequest), Policy(InPolicy), Emitter(InRequest.EmitterActor.Get()),
+	  Recipient(InRequest.RecipientActor.Get()), LegacySound(InRequest.LegacySound.Get())
+{
+	// The queue is native storage and does not keep UObject references alive across GC.
+	Request.OriginWorld = World;
+	Request.EmitterActor = nullptr;
+	Request.RecipientActor = nullptr;
+	Request.LegacySound = nullptr;
+}
+
+bool UOutlierAudioSubsystem::FDeferredAudioRequest::Restore(UWorld* World, FOutlierAudioPlayRequest& OutRequest) const
+{
+	if (!World || Request.OriginWorld.Get() != World)
+	{
+		return false;
+	}
+
+	AActor* EmitterActor = Emitter.Get();
+	AActor* RecipientActor = Recipient.Get();
+	if ((!Emitter.IsExplicitlyNull() && (!EmitterActor || EmitterActor->IsActorBeingDestroyed() || EmitterActor->GetWorld() != World))
+		|| (!Recipient.IsExplicitlyNull() && (!RecipientActor || RecipientActor->IsActorBeingDestroyed() || RecipientActor->GetWorld() != World)))
+	{
+		return false;
+	}
+
+	OutRequest = Request;
+	OutRequest.EmitterActor = EmitterActor;
+	OutRequest.RecipientActor = RecipientActor;
+	OutRequest.LegacySound = LegacySound.Get();
+	return true;
+}
+
 void UOutlierAudioSubsystem::FlushPendingPlaysForType(FGameplayTag TypeTag)
 {
 	if (TypeTag == FGameplayTag::RequestGameplayTag(TEXT("Audio.Type.BGM"))) ResumeMusicPreloads();
-	TArray<TPair<FOutlierAudioPlayRequest, FOutlierAudioExecutionPolicy>> Pending;
+	TArray<FDeferredAudioRequest> Pending;
 	PendingPlaysByType.RemoveAndCopyValue(TypeTag, Pending);
 
-	for (const TPair<FOutlierAudioPlayRequest, FOutlierAudioExecutionPolicy>& Item : Pending)
+	for (const FDeferredAudioRequest& Item : Pending)
 	{
-		if (Item.Key.OrderedContexts.IsEmpty() || Item.Key.OriginWorld.Get() == GetWorld())
-			PlayAudio(Item.Key, Item.Value);
+		FOutlierAudioPlayRequest Request;
+		if (Item.Restore(GetWorld(), Request))
+		{
+			PlayAudio(Request, Item.Policy);
+		}
 	}
 	TArray<TPair<FOutlierResolvedAudioPlay, TWeakObjectPtr<UWorld>>> Delivered;
 	PendingResolvedPlaysByType.RemoveAndCopyValue(TypeTag, Delivered);
@@ -1309,15 +1346,14 @@ bool UOutlierAudioSubsystem::PlayAudio(
 		}
 	}
 
-	// Type 콘텐츠가 아직 로드되지 않은 Deferred Bank( BGM/Voice 등 )라면, 재생 요청 자체가
-	// 로드 트리거가 된다. 큐잉해두고 로드가 끝나면 FlushPendingPlaysForType 이 재시도한다.
-	if (Request.bExactContexts && BankMetadataLoadHandle.IsValid())
+	// Until metadata discovery completes, a missing Type may still have a bank.
+	if (BankMetadataLoadHandle.IsValid())
 	{
 		if (CVarOutlierAudioDebugTags.GetValueOnGameThread() != 0)
 		{
 			UE_LOG(LogOutlier, Log, TEXT("[AudioTags][Waiting] Type='%s' Reason='BankMetadataLoading'"), *Request.EventTag.ToString());
 		}
-		PendingPlaysByType.FindOrAdd(Request.EventTag).Emplace(Request, Policy);
+		PendingPlaysByType.FindOrAdd(Request.EventTag).Emplace(Request, Policy, World);
 		return true;
 	}
 	if (!CatalogEntriesByType.Contains(Request.EventTag))
@@ -1351,7 +1387,7 @@ bool UOutlierAudioSubsystem::PlayAudio(
 			{
 				UE_LOG(LogOutlier, Log, TEXT("[AudioTags][Waiting] Type='%s' Reason='BankContentLoading'"), *Request.EventTag.ToString());
 			}
-			PendingPlaysByType.FindOrAdd(Request.EventTag).Emplace(Request, Policy);
+			PendingPlaysByType.FindOrAdd(Request.EventTag).Emplace(Request, Policy, World);
 			OUTLIER_LOG(Audio, LogOutlier, Verbose, TEXT("[Audio] Queued Type='%s' Context='%s' while Bank content loads."),
 				*Request.EventTag.ToString(), *Request.ContextTags.ToString());
 			LoadBankContent(Request.EventTag);
@@ -1389,7 +1425,7 @@ bool UOutlierAudioSubsystem::PlayAudio(
 	{
 		// 서버는 음원 로드 성공까지 기다린 뒤 한 후보만 전송한다. 실패한 경로는 다음 Default 후보로 넘긴다.
 		const FSoftObjectPath Path = Entry->Sound.ToSoftObjectPath();
-		PendingSurfaceSelectionsBySound.FindOrAdd(Path).Emplace(Request, Policy);
+		PendingSurfaceSelectionsBySound.FindOrAdd(Path).Emplace(Request, Policy, World);
 		if (ActiveLoadHandles.Contains(Path)) return true;
 		TSharedPtr<FStreamableHandle> Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(
 			Path, FStreamableDelegate::CreateUObject(this, &ThisClass::HandleSoundLoaded, Path));
@@ -2238,14 +2274,16 @@ void UOutlierAudioSubsystem::HandleSoundLoaded(FSoftObjectPath SoundPath)
 	PendingPlaysBySound.RemoveAndCopyValue(SoundPath, PendingPlays);
 
 	USoundBase* LoadedSound = Cast<USoundBase>(SoundPath.ResolveObject());
-	TArray<TPair<FOutlierAudioPlayRequest, FOutlierAudioExecutionPolicy>> SurfaceRequests;
+	TArray<FDeferredAudioRequest> SurfaceRequests;
 	PendingSurfaceSelectionsBySound.RemoveAndCopyValue(SoundPath, SurfaceRequests);
 	if (!LoadedSound && !SurfaceRequests.IsEmpty()) FailedSurfaceSounds.Add(SoundPath);
-	for (const auto& Item : SurfaceRequests)
+	for (const FDeferredAudioRequest& Item : SurfaceRequests)
 	{
-		if (Item.Key.OriginWorld.IsValid() && Item.Key.OriginWorld.Get() == GetWorld()
-			&& IsValid(Item.Key.EmitterActor) && !Item.Key.EmitterActor->IsActorBeingDestroyed())
-			PlayAudio(Item.Key, Item.Value);
+		FOutlierAudioPlayRequest Request;
+		if (Item.Restore(GetWorld(), Request) && Request.EmitterActor)
+		{
+			PlayAudio(Request, Item.Policy);
+		}
 	}
 	if (!LoadedSound)
 	{

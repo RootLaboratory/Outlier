@@ -215,6 +215,7 @@ private:
 	bool PrepareDeliveredMovementAudio(FOutlierResolvedAudioPlay& Play);
 	friend class FOutlierSurfaceAudioSelectionTest;
 	friend class FOutlierMusicPreloadTest;
+	friend class FOutlierAudioBankDiscoveryTest;
 	struct FMusicPreloadRequest
 	{
 		TWeakObjectPtr<UWorld> World;
@@ -353,6 +354,19 @@ private:
 		int32 VoiceRequestId = 0;
 	};
 
+	struct FDeferredAudioRequest
+	{
+		FDeferredAudioRequest(const FOutlierAudioPlayRequest& InRequest,
+			const FOutlierAudioExecutionPolicy& InPolicy, UWorld* World);
+		bool Restore(UWorld* World, FOutlierAudioPlayRequest& OutRequest) const;
+
+		FOutlierAudioPlayRequest Request;
+		FOutlierAudioExecutionPolicy Policy;
+		TWeakObjectPtr<AActor> Emitter;
+		TWeakObjectPtr<AActor> Recipient;
+		TWeakObjectPtr<USoundDefinition> LegacySound;
+	};
+
 	struct FVoiceRequest
 	{
 		int32 Id = 0;
@@ -475,9 +489,9 @@ private:
 
 	TMap<FGameplayTag /*TypeTag*/, TArray<FRuntimeCatalogEntry>> CatalogEntriesByType;
 	TMap<FGameplayTag /*TypeTag*/, FDiscoveredBank> DiscoveredBanksByType;
-	TMap<FGameplayTag /*TypeTag*/, TArray<TPair<FOutlierAudioPlayRequest, FOutlierAudioExecutionPolicy>>> PendingPlaysByType;
+	TMap<FGameplayTag /*TypeTag*/, TArray<FDeferredAudioRequest>> PendingPlaysByType;
 	TMap<FGameplayTag, TArray<TPair<FOutlierResolvedAudioPlay, TWeakObjectPtr<UWorld>>>> PendingResolvedPlaysByType;
-	TMap<FSoftObjectPath, TArray<TPair<FOutlierAudioPlayRequest, FOutlierAudioExecutionPolicy>>> PendingSurfaceSelectionsBySound;
+	TMap<FSoftObjectPath, TArray<FDeferredAudioRequest>> PendingSurfaceSelectionsBySound;
 	TSet<FSoftObjectPath> FailedSurfaceSounds;
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<USoundDefinition>> PendingLegacySounds;

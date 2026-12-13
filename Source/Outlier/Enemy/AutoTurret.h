@@ -222,6 +222,7 @@ public:
 	}
 
 	void PlayAttackAudio();
+	FGameplayTag GetAttackAudioContext() const { return AttackAudioContext; }
 
 	UFUNCTION(BlueprintPure, Category = "Enemy|Turret|Room Wave")
 	bool IsWaitingForRoomWaveActivation() const
@@ -306,7 +307,7 @@ protected:
 	FGameplayTag DeployAudioContext;
 	UPROPERTY(EditDefaultsOnly, Category = "Enemy|Audio", meta = (Categories = "Audio.Context"))
 	FGameplayTag HackedAudioContext;
-	// 저격(레이저) 발사 시점에 재생한다. 비워 두면 재생하지 않는다.
+	// 저격 Task가 직접 사용한다. 기관총 무기에 별도 발사음이 없으면 무기의 실제 발사 시점에 사용한다.
 	UPROPERTY(EditDefaultsOnly, Category = "Enemy|Audio", meta = (Categories = "Audio.Context"))
 	FGameplayTag AttackAudioContext;
 	virtual bool ShouldPlayCombatLoopAudio() const override;

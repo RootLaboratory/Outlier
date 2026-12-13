@@ -1119,12 +1119,18 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 		// Weapon fire uses the shared tag-driven world-audio path. The server resolves
 		// the weighted variant once and delivers it to relevant clients, so enemy,
 		// partner, and possessed-enemy weapons all follow the same network behavior.
-		if (bPlayShotSound && WeaponAudioContextTag.IsValid() && CachedAudioSubsystem)
+		const AAutoTurret* Turret = Cast<AAutoTurret>(WeaponOwner);
+		const FGameplayTag TurretAttackContext = Turret ? Turret->GetAttackAudioContext() : FGameplayTag();
+		// The laser turret sniper task already plays its own authored attack sound.
+		const bool bTurretTaskPlaysAttackSound = TurretAttackContext.IsValid() && IsA<ALaserWeapon>();
+		const FGameplayTag ShotAudioContext = WeaponAudioContextTag.IsValid() || bTurretTaskPlaysAttackSound
+			? WeaponAudioContextTag : TurretAttackContext;
+		if (bPlayShotSound && ShotAudioContext.IsValid() && CachedAudioSubsystem)
 		{
 			FOutlierAudioPlayRequest AudioRequest;
 			AudioRequest.EventTag = FGameplayTag::RequestGameplayTag(
 				FName(TEXT("Audio.Type.Weapon")));
-			AudioRequest.ContextTags.AddTag(WeaponAudioContextTag);
+			AudioRequest.ContextTags.AddTag(ShotAudioContext);
 			// Use the owning character for relevancy. Spawned enemy/partner weapon
 			// actors can be attached and independently culled even while their owner
 			// is relevant to the listener. The explicit location remains the muzzle.
@@ -1156,9 +1162,17 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 					TEXT("[WeaponAudio] Request rejected. Weapon='%s' Owner='%s' Context='%s' Location=%s"),
 					*GetNameSafe(this),
 					*GetNameSafe(WeaponOwner),
-					*WeaponAudioContextTag.ToString(),
+					*ShotAudioContext.ToString(),
 					*AudioRequest.Location.ToCompactString());
 			}
+		}
+		else if (bPlayShotSound && !ShotAudioContext.IsValid() && !bTurretTaskPlaysAttackSound
+			&& !bReportedMissingWeaponAudioContext)
+		{
+			bReportedMissingWeaponAudioContext = true;
+			UE_LOG(LogOutlier, Warning,
+				TEXT("[WeaponAudio] Missing WeaponAudioContextTag. Weapon='%s' Class='%s' Owner='%s'"),
+				*GetNameSafe(this), *GetNameSafe(GetClass()), *GetNameSafe(WeaponOwner));
 		}
 	}
 
@@ -2385,17 +2399,6 @@ void ARangedWeaponBase::BeginPlay()
 	if (!EmptyAudioContextTag.IsValid() && WeaponType == EWeaponType::Rifle)
 	{
 		EmptyAudioContextTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Audio.Context.Player.01.Type.Rifle.Empty")));
-	}
-
-	if (!WeaponAudioContextTag.IsValid())
-	{
-		UE_LOG(
-			LogOutlier,
-			Warning,
-			TEXT("[WeaponAudio] Missing WeaponAudioContextTag. Weapon='%s' Class='%s' Owner='%s'"),
-			*GetNameSafe(this),
-			*GetNameSafe(GetClass()),
-			*GetNameSafe(WeaponOwner));
 	}
 
 	if (!IsEquipped())
