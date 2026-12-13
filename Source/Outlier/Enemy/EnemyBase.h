@@ -367,6 +367,7 @@ protected:
 	UPROPERTY(Replicated)
 	bool bCombatAimPresentationOwned = false;
 
+	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void PostInitializeComponents() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -1097,7 +1098,7 @@ public:
 	virtual float GetWeakPointDamageMultiplier(const UPrimitiveComponent* HitComponent) const;
 
 	UFUNCTION(BlueprintPure, Category = "Enemy|Damage")
-	bool HasCoreWeakPoint() const { return bUseCoreWeakPoint; }
+	bool HasCoreWeakPoint() const;
 
 	// 폭발 거리와 차폐가 반영된 비율로 이동형 Enemy 반동 또는 Turret 연출을 요청한다.
 	virtual void ApplyExplosionReaction(

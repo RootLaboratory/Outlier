@@ -273,6 +273,12 @@ void UPartnerSpriteAnimationComponent::OnRep_CurrentEmotion()
 
 void UPartnerSpriteAnimationComponent::StartEmotionTransition()
 {
+	// BeginPlay applies the latest emotion once the sprite material is ready.
+	if (!HasBegunPlay())
+	{
+		return;
+	}
+
 	if (!SpriteMID || !GetWorld())
 	{
 		UE_LOG(LogPartnerEmotion, Warning,

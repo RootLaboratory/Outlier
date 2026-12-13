@@ -693,7 +693,9 @@ void UPartnerMovementComponent::UpdateFollowPath(double Now, const FVector& Goal
 	{
 		return;
 	}
+	// 기존 경로의 안전 검사와 주행은 유지하지만, 예산을 소진한 재탐색은 이동이 진전될 때까지 시작하지 않는다.
 	if (Now >= FollowNextRepathAt && Now >= FollowRetry.NextAttemptAt
+		&& !FollowRetry.IsExhausted(Now, FollowMaxRetryAttempts, FollowRetryTimeout)
 		&& (FollowPath.IsEmpty() || bTargetMoved || ShouldPrefetchFollowPath(Current)))
 	{
 		// 도착해서 대기 중이면 작은 타깃 움직임마다 같은 경로를 다시 만들지 않는다.

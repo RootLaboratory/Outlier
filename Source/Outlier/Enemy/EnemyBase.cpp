@@ -208,9 +208,9 @@ AEnemyBase::AEnemyBase()
 	// 즉 겹친 바디 중 더 가까운 것에 가려지면 그 뒤는 아예 검사가 안 되는 것으로 확인됨). 그래서
 	// SkeletalMeshComponent와 무관한 별도 컴포넌트로 분리해서 독립적으로 트레이스에 잡히게 함
 	CoreHitboxComponent = CreateDefaultSubobject<USphereComponent>(TEXT("CoreHitboxComponent"));
-	CoreHitboxComponent->SetupAttachment(GetMesh(), CoreBoneName);
+	CoreHitboxComponent->SetupAttachment(GetMesh());
 	CoreHitboxComponent->InitSphereRadius(20.0f);
-	CoreHitboxComponent->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	CoreHitboxComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	CoreHitboxComponent->SetCollisionResponseToAllChannels(ECR_Ignore);
 	CoreHitboxComponent->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
 	CoreHitboxComponent->SetGenerateOverlapEvents(false);
@@ -231,6 +231,12 @@ void AEnemyBase::ResetPatrolPoints()
 	PatrolPointB = GetActorTransform().TransformPositionNoScale(PatrolPointBLocalOffset);
 }
 
+void AEnemyBase::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	ApplyCoreWeakPointRuntimeState();
+}
+
 void AEnemyBase::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
@@ -244,6 +250,11 @@ void AEnemyBase::PostInitializeComponents()
 		}
 	}
 	ApplyCoreWeakPointRuntimeState();
+	if (bUseCoreWeakPoint && GetMesh() && GetMesh()->GetSkeletalMeshAsset() && !HasCoreWeakPoint())
+	{
+		UE_LOG(LogOutlier, Warning, TEXT("[EnemyCoreWeakPoint] Socket %s does not exist on %s"),
+			*CoreBoneName.ToString(), *GetPathName());
+	}
 
 	ResetPatrolPoints();
 
@@ -260,6 +271,8 @@ void AEnemyBase::PostInitializeComponents()
 			BattleStateTreeReference);
 	}
 
+	const UEnemyStateTreeComponent* EnemyStateTree = Cast<UEnemyStateTreeComponent>(StateTreeComponent);
+	const UStateTree* MainTree = EnemyStateTree ? EnemyStateTree->GetConfiguredStateTreeReference().GetStateTree() : nullptr;
 	if (PossessedAttackStateTreeReference.IsValid())
 	{
 		const FGameplayTag PossessedAttackTag = FGameplayTag::RequestGameplayTag(
@@ -270,11 +283,6 @@ void AEnemyBase::PostInitializeComponents()
 
 		if (IsEnemyPossessedStateTreeDiagnosticsEnabled())
 		{
-			const UEnemyStateTreeComponent* EnemyStateTreeComponent =
-				Cast<UEnemyStateTreeComponent>(StateTreeComponent);
-			const UStateTree* MainTree = EnemyStateTreeComponent
-				? EnemyStateTreeComponent->GetConfiguredStateTreeReference().GetStateTree()
-				: nullptr;
 			const UStateTree* PossessedTree = PossessedAttackStateTreeReference.GetStateTree();
 			const UStateTreeSchema* MainSchema = MainTree ? MainTree->GetSchema() : nullptr;
 			const UStateTreeSchema* PossessedSchema = PossessedTree ? PossessedTree->GetSchema() : nullptr;
@@ -288,8 +296,8 @@ void AEnemyBase::PostInitializeComponents()
 				&& PossessedSchema->GetClass()->IsChildOf(MainSchema->GetClass());
 			const bool bMainContextCompatible = MainContextClass && IsA(MainContextClass);
 			const bool bPossessedContextCompatible = PossessedContextClass && IsA(PossessedContextClass);
-			const FStateTreeReference* RegisteredOverride = EnemyStateTreeComponent
-				? EnemyStateTreeComponent->FindLinkedStateTreeOverride(PossessedAttackTag)
+			const FStateTreeReference* RegisteredOverride = EnemyStateTree
+				? EnemyStateTree->FindLinkedStateTreeOverride(PossessedAttackTag)
 				: nullptr;
 			const bool bOverrideRegistered = RegisteredOverride
 				&& RegisteredOverride->GetStateTree() == PossessedTree;
@@ -326,7 +334,7 @@ void AEnemyBase::PostInitializeComponents()
 			}
 		}
 	}
-	else if (HackableComponent
+	else if (MainTree && HackableComponent
 		&& HackableComponent->HackTags.HasTagExact(HackGameplayTags::Target::Possessable()))
 	{
 		UE_LOG(
@@ -1504,7 +1512,7 @@ void AEnemyBase::SendEnemyStateTreeEvent(FGameplayTag Tag)
 		TEXT("Enemy.Event.Possession"));
 	const bool bAttackDiagnosticEvent = IsPossessedAttackDiagnosticsEnabled() && Tag.ToString().StartsWith(
 		TEXT("Enemy.Event.Attack"));
-	if (!HasAuthority() || !Tag.IsValid() || !StateTreeComponent
+	if (!HasAuthority() || !Tag.IsValid() || !StateTreeComponent || !StateTreeComponent->IsRunning()
 		|| StateTreeComponent->GetStateTreeRunStatus() != EStateTreeRunStatus::Running
 		|| (IsPoolManaged() && PoolState != EEnemyPoolState::CombatActive))
 	{
@@ -5109,17 +5117,27 @@ void AEnemyBase::ClearSharedTargetContact()
 
 	// TimerManager가 StateTreeComponent보다 먼저 갱신될 수 있으므로 한 프레임을
 	// 완전히 통과시킨 뒤 이벤트를 보내 Global Task 출력 갱신을 보장한다.
-	GetWorldTimerManager().SetTimerForNextTick(
+	UWorld* World = GetWorld();
+	if (!World || !HasActorBegunPlay())
+	{
+		return;
+	}
+	World->GetTimerManager().SetTimerForNextTick(
 		FTimerDelegate::CreateWeakLambda(
 			this,
 			[this, SharedTargetLostEvent]()
 			{
-				GetWorldTimerManager().SetTimerForNextTick(
+				UWorld* CurrentWorld = GetWorld();
+				if (!CurrentWorld || !HasActorBegunPlay())
+				{
+					return;
+				}
+				CurrentWorld->GetTimerManager().SetTimerForNextTick(
 					FTimerDelegate::CreateWeakLambda(
 						this,
 						[this, SharedTargetLostEvent]()
 						{
-							if (!bHasSharedTargetContact)
+							if (!bHasSharedTargetContact && GetWorld() && HasActorBegunPlay())
 							{
 								SendEnemyStateTreeEvent(HasTrackableTarget() ? TAG_EnemyTrackingChanged : SharedTargetLostEvent);
 							}
@@ -5879,7 +5897,7 @@ float AEnemyBase::ReceiveOutlierDamage(const FOutlierDamageRequest& Request)
 	if (Request.DamageTag.MatchesTag(OutlierGameplayTags::Damage::Weapon()))
 	{
 		const UPrimitiveComponent* HitComponent = Request.HitResult.GetComponent();
-		bCoreWeakPointHit = bUseCoreWeakPoint && HitComponent == CoreHitboxComponent;
+		bCoreWeakPointHit = HasCoreWeakPoint() && HitComponent == CoreHitboxComponent;
 		HitMultiplier = GetWeakPointDamageMultiplier(HitComponent);
 	}
 	const bool bAdaptationGunDamage =
@@ -6135,9 +6153,16 @@ void AEnemyBase::BroadcastDeathCue() const
 		CueParameters);
 }
 
+bool AEnemyBase::HasCoreWeakPoint() const
+{
+	return bUseCoreWeakPoint && CoreHitboxComponent && !CoreBoneName.IsNone()
+		&& CoreHitboxComponent->GetAttachParent() == GetMesh()
+		&& CoreHitboxComponent->GetAttachSocketName() == CoreBoneName;
+}
+
 float AEnemyBase::GetWeakPointDamageMultiplier(const UPrimitiveComponent* HitComponent) const
 {
-	return bUseCoreWeakPoint && HitComponent == CoreHitboxComponent
+	return HasCoreWeakPoint() && HitComponent == CoreHitboxComponent
 		? CoreCriticalMultiplier : 1.0f;
 }
 
@@ -6148,8 +6173,22 @@ void AEnemyBase::ApplyCoreWeakPointRuntimeState()
 		return;
 	}
 
+	USkeletalMeshComponent* CharacterMesh = GetMesh();
+	if (!CharacterMesh)
+	{
+		CoreHitboxComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		return;
+	}
+
+	const bool bHasCoreSocket = bUseCoreWeakPoint && !CoreBoneName.IsNone()
+		&& CharacterMesh->GetSkeletalMeshAsset() && CharacterMesh->DoesSocketExist(CoreBoneName);
+	const FName AttachSocket = bHasCoreSocket ? CoreBoneName : NAME_None;
+	if (CoreHitboxComponent->GetAttachParent() != CharacterMesh || CoreHitboxComponent->GetAttachSocketName() != AttachSocket)
+	{
+		CoreHitboxComponent->AttachToComponent(CharacterMesh, FAttachmentTransformRules::KeepRelativeTransform, AttachSocket);
+	}
 	CoreHitboxComponent->SetCollisionEnabled(
-		bUseCoreWeakPoint ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+		bHasCoreSocket ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
 }
 
 void AEnemyBase::ApplyExplosionReaction(
