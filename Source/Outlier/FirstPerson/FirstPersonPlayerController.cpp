@@ -2159,8 +2159,16 @@ void AFirstPersonPlayerController::SetupInputComponent()
 		return;
 	}
 
+	// A standalone controller can be local before SetPlayer attaches its ULocalPlayer.
+	// SetPlayer initializes input again when that association is ready.
+	ULocalPlayer* LocalPlayer = GetLocalPlayer();
+	if (!LocalPlayer)
+	{
+		return;
+	}
+
 	// Add Input Mapping Contexts
-	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
+	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
 	{
 		for (UInputMappingContext* CurrentContext : DefaultMappingContexts)
 		{
@@ -2176,9 +2184,7 @@ void AFirstPersonPlayerController::SetupInputComponent()
 
 	// UI 입력은 폰이 아니라 컨트롤러 InputComponent에 묶어, 사망으로 폰이 없을 때도 유지한다.
 	UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(InputComponent);
-	ULocalPlayerUILayerSubsystem* LayerSubsystem = GetLocalPlayer()
-		? GetLocalPlayer()->GetSubsystem<ULocalPlayerUILayerSubsystem>()
-		: nullptr;
+	ULocalPlayerUILayerSubsystem* LayerSubsystem = LocalPlayer->GetSubsystem<ULocalPlayerUILayerSubsystem>();
 	if (!LayerSubsystem || !LayerSubsystem->BindWidgetInput(EnhancedInputComponent, ControllerInputConfig))
 	{
 		return;
@@ -3985,28 +3991,29 @@ void AFirstPersonPlayerController::RegisterCurrentPawnWithPlayerState()
 		return;
 	}
 
+	AShooterCharacter* ShooterCharacter = Cast<AShooterCharacter>(GetPawn());
+	APartnerCharacter* PartnerCharacter = Cast<APartnerCharacter>(GetPawn());
 	AOutlierPlayerState* OutlierPlayerState = GetPlayerState<AOutlierPlayerState>();
 	if (!OutlierPlayerState)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[OutlierInputDebug] RegisterCurrentPawnWithPlayerState failed: PlayerState null PC=%s"), *GetNameSafe(this));
+		if (ShooterCharacter || PartnerCharacter)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[OutlierInputDebug] RegisterCurrentPawnWithPlayerState failed: PlayerState null PC=%s"), *GetNameSafe(this));
+		}
 		return;
 	}
 
-	if (AShooterCharacter* ShooterCharacter = Cast<AShooterCharacter>(GetPawn()))
+	// Temporary enemy possession retains the registered partner pawn and role.
+	if (ShooterCharacter)
 	{
 		OutlierPlayerState->SetPlayerRole(EOutlierPlayerRole::Shooter);
 		OutlierPlayerState->SetShooterCharacter(ShooterCharacter);
 	}
-	else if (APartnerCharacter* PartnerCharacter = Cast<APartnerCharacter>(GetPawn()))
+	else if (PartnerCharacter)
 	{
 		OutlierPlayerState->SetPlayerRole(EOutlierPlayerRole::Partner);
 		OutlierPlayerState->SetPartnerCharacter(PartnerCharacter);
 	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[OutlierInputDebug] Register pawn skipped: Pawn=%s"), *GetNameSafe(GetPawn()));
-	}
-
 	if (AOutlierGameMode* GameMode = GetWorld()
 		? GetWorld()->GetAuthGameMode<AOutlierGameMode>()
 		: nullptr)
