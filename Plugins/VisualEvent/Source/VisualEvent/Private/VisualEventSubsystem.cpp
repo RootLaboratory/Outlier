@@ -16,6 +16,15 @@
 #include "Engine/World.h"
 #include "UObject/UObjectIterator.h"
 
+namespace
+{
+ENCPoolMethod GetOneShotPoolingMethod(const UNiagaraSystem& System)
+{
+	// A zero-sized pool creates a component without registering it in the pool's in-use list.
+	return System.MaxPoolSize > 0 ? ENCPoolMethod::AutoRelease : ENCPoolMethod::None;
+}
+}
+
 void UVisualEventSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -289,7 +298,7 @@ void UVisualEventSubsystem::SpawnBeamTrail(const UTrailEffectDefinition* Def, co
 			Def->Scale,
 			true,
 			false,
-			ENCPoolMethod::AutoRelease,
+			GetOneShotPoolingMethod(*Niagara),
 			false);
 
 		if (Comp)
@@ -463,7 +472,7 @@ void UVisualEventSubsystem::SpawnMuzzleEffect(const UTrailEffectDefinition* Def,
 			FinalScale,
 			true,
 			true,
-			ENCPoolMethod::AutoRelease,
+			GetOneShotPoolingMethod(*Niagara),
 			true);
 	}
 	else if (UParticleSystem* Particle = Cast<UParticleSystem>(Def->FXAsset))
@@ -503,7 +512,7 @@ void UVisualEventSubsystem::SpawnEffectAtLocation(const UTrailEffectDefinition* 
 			Def->Scale,
 			true,
 			true,
-			ENCPoolMethod::AutoRelease,
+			GetOneShotPoolingMethod(*Niagara),
 			true);
 	}
 	else if (UParticleSystem* Particle = Cast<UParticleSystem>(Def->FXAsset))
