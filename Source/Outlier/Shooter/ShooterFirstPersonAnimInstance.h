@@ -24,6 +24,8 @@ class OUTLIER_API UShooterFirstPersonAnimInstance : public UAnimInstance
 	GENERATED_BODY()
 	friend class FOutlierShooterPresentationAnimationTest;
 	friend class FShooterSprintReloadTest;
+	friend class FShooterFirstPersonAnimProxy;
+	friend struct FAnimNode_PistolLeftArmCorrection;
 
 public:
 	virtual void NativeInitializeAnimation() override;
@@ -54,11 +56,16 @@ public:
 	FVectorSpringState RecoilRotSpringState;
 
 protected:
+	static void ApplyPistolLeftArmCorrectionFromGraph(FPoseContext& Output);
+	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
+	virtual void DestroyAnimInstanceProxy(FAnimInstanceProxy* InProxy) override;
+
 	UFUNCTION()
 	void HandleOwnerDeath();
 
 	void UpdateFirstPersonProceduralValues(float DeltaSeconds);
 	void UpdateFirstPersonProceduralRuntime(float DeltaSeconds);
+	float GetReloadAdjustedSprintAlpha(float EasedSprintAlpha) const;
 	float GetReloadSprintPoseScale() const;
 	void BlendWeaponSwitchProceduralPose(float DeltaSeconds);
 	void UpdateFirstPersonDiagnostics(float DeltaSeconds, bool bWeaponChanged);
@@ -500,4 +507,29 @@ protected:
 	uint8 bWasShouldMove : 1 = false;
 	uint8 bWasSprinting : 1 = false;
 	uint8 bHadWeaponPose : 1 = false;
+	uint8 bWorkwearReloadAimReturn : 1 = false;
+	uint8 bWorkwearManualReload : 1 = false;
+	uint8 bSuitPistolManualReload : 1 = false;
+	uint8 bSuitPistolLevelReloadAimHandoff : 1 = false;
+	float RifleLeftArmSprintAlpha = 0.0f;
+	bool bRifleSprintAimPoseHandoff = false;
+	bool bPistolSprintAimHandoffActive = false;
+	bool bSuitPistolReloadToDownAim = false;
+	int32 WorkwearSprintReloadMontageId = INDEX_NONE;
+	float WorkwearSprintReloadStartAlpha = 0.0f;
+	float WorkwearSprintReloadAlpha = -1.0f;
+	float WorkwearReloadStartAimAlpha = 0.0f;
+	float WorkwearReloadAimAlpha = 0.0f;
+
+	struct FSuitReloadEntry
+	{
+		int32 MontageInstanceId = INDEX_NONE;
+		float SectionStart = 0.0f;
+		float Elapsed = 0.0f;
+		float StartPose = 0.0f;
+		float StartIK = 0.0f;
+		float StartSprint = 0.0f;
+		float StartAppliedSprint = 0.0f;
+		bool bActive = false;
+	} SuitReloadEntry;
 };

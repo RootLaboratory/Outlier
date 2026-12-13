@@ -957,6 +957,7 @@ public:
 	bool CanLean() const;
 
 	bool WantsToAim() const;
+	bool IsAimInputHeld() const;
 	bool IsAiming() const;
 	bool IsWeaponSwitchInProgress() const;
 	void ResetActionInput();
