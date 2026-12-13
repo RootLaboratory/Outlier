@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+#if !UE_BUILD_SHIPPING
 class ARangedWeaponBase;
 class ACharacter;
 struct FWeaponShotSnapshot;
@@ -31,9 +31,15 @@ struct FWallShotObservation
 namespace WallShotProbe
 {
 	DECLARE_MULTICAST_DELEGATE_OneParam(FObserved, const FWallShotObservation&);
-	FObserved& Observed();
+	inline FObserved& Observed()
+	{
+		static FObserved Delegate;
+		return Delegate;
+	}
 }
+#endif
 
+#if WITH_DEV_AUTOMATION_TESTS
 // 실제 BP 무기를 그대로 사용하면서 protected 사격 경로를 검사하는 테스트 전용 접근점.
 struct FWallShotProbeAccess
 {

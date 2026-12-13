@@ -1105,11 +1105,14 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 				*BaseDirection.ToString(), *ShotDirection.ToString(), *TraceEndPoint.ToString(),
 				*GetNameSafe(HitActor), *GetNameSafe(Hit.GetComponent()), bOccluded, Hit.bStartPenetrating);
 		}
-#if WITH_DEV_AUTOMATION_TESTS
-		WallShotProbe::Observed().Broadcast({this, false, Start, BaseDirection,
-			ShotDirection, TraceEndPoint, FiredMuzzleSocketName, bHit,
-			GetPathNameSafe(Hit.GetActor()), GetPathNameSafe(Hit.GetComponent()), bool(Hit.bStartPenetrating),
-			Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, bOccluded});
+#if !UE_BUILD_SHIPPING
+		if (WallShotProbe::Observed().IsBound())
+		{
+			WallShotProbe::Observed().Broadcast({this, false, Start, BaseDirection,
+				ShotDirection, TraceEndPoint, FiredMuzzleSocketName, bHit,
+				GetPathNameSafe(Hit.GetActor()), GetPathNameSafe(Hit.GetComponent()), bool(Hit.bStartPenetrating),
+				Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, bOccluded});
+		}
 #endif
 		if (ShouldPlayDefaultFireFX()) MulticastPlayFireFX(Shot);
 
@@ -1795,11 +1798,14 @@ void ARangedWeaponBase::MulticastPlayFireFX_Implementation(const FWeaponShotSnap
 	const bool bHasImpact = Shot.bHasImpact;
 	const uint8 Surface = Shot.Surface;
 	const FGameplayTag ImpactContext = Shot.ImpactContext;
-#if WITH_DEV_AUTOMATION_TESTS
+#if !UE_BUILD_SHIPPING
 	// 실제 클라이언트 소비 지점만 관측한다. Dedicated의 RPC 호출을 VFX 재생으로 세지 않는다.
-	WallShotProbe::Observed().Broadcast({this, true, Shot.Start, Shot.BaseDirection, Shot.Direction,
-		Shot.End, Shot.MuzzleSocket, Shot.bHasImpact, GetPathNameSafe(Shot.HitActor), TEXT(""),
-		Shot.bStartPenetrating, Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, Shot.bOccluded, true});
+	if (WallShotProbe::Observed().IsBound())
+	{
+		WallShotProbe::Observed().Broadcast({this, true, Shot.Start, Shot.BaseDirection, Shot.Direction,
+			Shot.End, Shot.MuzzleSocket, Shot.bHasImpact, GetPathNameSafe(Shot.HitActor), TEXT(""),
+			Shot.bStartPenetrating, Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, Shot.bOccluded, true});
+	}
 #endif
 
 	// 총구/소유자 메시가 없더라도 서버가 확정한 피격 효과는 한 번 처리한다.

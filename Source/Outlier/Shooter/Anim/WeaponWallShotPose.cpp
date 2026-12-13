@@ -6,6 +6,7 @@
 #include "Weapon/RangedWeaponBase.h"
 #include "Animation/AnimClassInterface.h"
 #include "Animation/AnimNode_SequencePlayer.h"
+#include "Animation/AnimNode_StateMachine.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "Camera/CameraComponent.h"
@@ -16,6 +17,49 @@
 
 namespace
 {
+const UAnimSequence* FindStateBaseSequence(const IAnimClassInterface& Interface, const UObject& Defaults,
+	const FBakedAnimationState& State, TSet<int32>& VisitedNodes)
+{
+	const TArray<FStructProperty*>& Properties = Interface.GetAnimNodeProperties();
+	if (State.PlayerNodeIndices.Num() == 1)
+	{
+		const int32 Index = Properties.Num() - 1 - State.PlayerNodeIndices[0];
+		if (!Properties.IsValidIndex(Index)) return nullptr;
+		const FStructProperty* Property = Properties[Index];
+		if (!Property->Struct->IsChildOf(FAnimNode_SequencePlayerBase::StaticStruct())) return nullptr;
+		const auto* Player = Property->ContainerPtrToValuePtr<FAnimNode_SequencePlayerBase>(&Defaults);
+		return Cast<UAnimSequence>(Player->GetSequence());
+	}
+	// Baked state indices are reversed. Pose links already use the runtime property index.
+	int32 LinkIndex = Properties.Num() - 1 - State.StateRootNodeIndex;
+	while (Properties.IsValidIndex(LinkIndex))
+	{
+		const FStructProperty* Node = Properties[LinkIndex];
+		if (VisitedNodes.Contains(LinkIndex)) return nullptr;
+		VisitedNodes.Add(LinkIndex);
+		if (Node->Struct->IsChildOf(FAnimNode_StateMachine::StaticStruct()))
+		{
+			const auto* StateMachine = Node->ContainerPtrToValuePtr<FAnimNode_StateMachine>(&Defaults);
+			const auto& Machines = Interface.GetBakedStateMachines();
+			if (!Machines.IsValidIndex(StateMachine->StateMachineIndexInClass)) return nullptr;
+			const FBakedAnimationStateMachine& Machine = Machines[StateMachine->StateMachineIndexInClass];
+			return Machine.States.IsValidIndex(Machine.InitialState)
+				? FindStateBaseSequence(Interface, Defaults, Machine.States[Machine.InitialState], VisitedNodes) : nullptr;
+		}
+		const void* NodeValue = Node->ContainerPtrToValuePtr<void>(&Defaults);
+		LinkIndex = INDEX_NONE;
+		for (TFieldIterator<FStructProperty> Input(Node->Struct); Input; ++Input)
+		{
+			if (!Input->Struct->IsChildOf(FPoseLinkBase::StaticStruct())) continue;
+			const int32 InputLink = Input->ContainerPtrToValuePtr<FPoseLinkBase>(NodeValue)->LinkID;
+			if (InputLink == INDEX_NONE) continue;
+			if (LinkIndex != INDEX_NONE) return nullptr;
+			LinkIndex = InputLink;
+		}
+	}
+	return nullptr;
+}
+
 // 상태머신에 이미 지정된 무기 기준 자세를 재사용한다. 경로 문자열로 별도 애셋을 선택하지 않는다.
 const UAnimSequence* FindWeaponBaseSequence(USkeletalMeshComponent& Arms, EWeaponType Type)
 {
@@ -23,19 +67,14 @@ const UAnimSequence* FindWeaponBaseSequence(USkeletalMeshComponent& Arms, EWeapo
 	const IAnimClassInterface* Interface = IAnimClassInterface::GetFromClass(AnimClass);
 	if (!Interface) return nullptr;
 	const FName StateName = Type == EWeaponType::Pistol ? TEXT("Pistol") : TEXT("Rifle");
-	const TArray<FStructProperty*>& Properties = Interface->GetAnimNodeProperties();
 	for (const FBakedAnimationStateMachine& Machine : Interface->GetBakedStateMachines())
 	{
+		if (Machine.MachineName != TEXT("WeaponPose")) continue;
 		for (const FBakedAnimationState& State : Machine.States)
 		{
-			if (State.StateName != StateName || State.PlayerNodeIndices.Num() != 1) continue;
-			// Baked state 인덱스는 PoseLink와 역순이다. 엔진의 GetNodeFromIndexUntyped와 같은 변환이다.
-			const int32 Index = Properties.Num() - 1 - State.PlayerNodeIndices[0];
-			if (!Properties.IsValidIndex(Index)) return nullptr;
-			const FStructProperty* Property = Properties[Index];
-			if (!Property->Struct->IsChildOf(FAnimNode_SequencePlayerBase::StaticStruct())) return nullptr;
-			const FAnimNode_SequencePlayerBase* Player = Property->ContainerPtrToValuePtr<FAnimNode_SequencePlayerBase>(AnimClass->GetDefaultObject());
-			return Cast<UAnimSequence>(Player->GetSequence());
+			if (State.StateName != StateName) continue;
+			TSet<int32> VisitedNodes;
+			return FindStateBaseSequence(*Interface, *AnimClass->GetDefaultObject(), State, VisitedNodes);
 		}
 	}
 	return nullptr;
@@ -94,12 +133,26 @@ bool FWeaponWallShotPose::Initialize(const AShooterCharacter& Shooter, const AWe
 		return false;
 	}
 	const UAnimSequence* BaseSequence = FindWeaponBaseSequence(*Arms, Weapon.GetWeaponType());
-	const USkeletalMeshSocket* Attachment = Arms->GetSkeletalMeshAsset()->FindSocket(
-		Shooter.GetFirstPersonWeaponSocketByType(Weapon.GetWeaponType()));
-	const USkeletalMeshSocket* Muzzle = Gun->GetSkeletalMeshAsset()->FindSocket(Ranged->GetMuzzleSocketName());
-	if (!BaseSequence || BaseSequence->IsValidAdditive() || !Attachment || !Muzzle)
+	const FName AttachmentName = Shooter.GetFirstPersonWeaponSocketByType(Weapon.GetWeaponType());
+	const USkeletalMeshSocket* Attachment = Arms->GetSkeletalMeshAsset()->FindSocket(AttachmentName);
+	if (!Attachment)
 	{
-		Diagnostic = TEXT("Missing non-additive weapon base pose, attachment socket or muzzle socket");
+		Diagnostic = FString::Printf(TEXT("Missing weapon attachment socket %s on %s"),
+			*AttachmentName.ToString(), *GetNameSafe(Arms->GetSkeletalMeshAsset()));
+		return false;
+	}
+	const FName MuzzleName = Ranged->GetMuzzleSocketName();
+	const USkeletalMeshSocket* Muzzle = Gun->GetSkeletalMeshAsset()->FindSocket(MuzzleName);
+	if (!Muzzle)
+	{
+		Diagnostic = FString::Printf(TEXT("Missing muzzle socket %s on %s"),
+			*MuzzleName.ToString(), *GetNameSafe(Gun->GetSkeletalMeshAsset()));
+		return false;
+	}
+	if (!BaseSequence || BaseSequence->IsValidAdditive())
+	{
+		Diagnostic = FString::Printf(TEXT("Missing non-additive weapon base pose in %s (resolved %s)"),
+			*GetNameSafe(Arms->GetAnimClass()), *GetNameSafe(BaseSequence));
 		return false;
 	}
 	if (!SampleComponentBone(*BaseSequence, TEXT("ik_hand_gun"), BaseGun)

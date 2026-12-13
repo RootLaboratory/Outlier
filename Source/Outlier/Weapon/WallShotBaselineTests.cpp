@@ -15,25 +15,23 @@
 #include "Enemy/EnemyBase.h"
 #include "Enemy/AutoTurret.h"
 #include "Enemy/EnemyRoomSubsystem.h"
+#include "FirstPerson/FirstPersonPlayerController.h"
 #include "Room/RoomTagComponent.h"
 #include "Room/RoomCombatDefinition.h"
 #include "Room/RoomCombatSubsystem.h"
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "GameplayTags/OutlierGameplayTags.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
+#include "Input/ControllerInputTestHelpers.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "OutlierPlayerState.h"
 #include "UObject/UnrealType.h"
-
-WallShotProbe::FObserved& WallShotProbe::Observed()
-{
-	static FObserved Delegate;
-	return Delegate;
-}
 
 bool FWallShotProbeAccess::Resolve(ARangedWeaponBase* Weapon, FTransform& Out)
 {
@@ -138,12 +136,16 @@ struct FWallShotWorld
 		Context.SetCurrentWorld(World);
 		Instance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(Instance);
+		Instance->OnWorldChanged(nullptr, World);
 		Instance->Init();
 		World->CreateAISystem();
 		FURL URL;
 		URL.AddOption(TEXT("game=/Script/Engine.GameModeBase"));
 		URL.Port = 0;
 		World->SetGameMode(URL);
+		AGameModeBase* GameMode = World->GetAuthGameMode();
+		if (!Test.TestNotNull(TEXT("Wall-shot authority game mode"), GameMode)) return false;
+		GameMode->PlayerStateClass = AOutlierPlayerState::StaticClass();
 		World->InitializeActorsForPlay(URL);
 		if (bServer) World->Listen(URL);
 		World->BeginPlay();
@@ -159,15 +161,18 @@ struct FWallShotWorld
 		Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		Shooter = World->SpawnActor<AShooterCharacter>(ShooterClass, FVector(0, 0, 1000), FRotator::ZeroRotator, Spawn);
 		Weapon = World->SpawnActor<ARangedWeaponBase>(WeaponClass, FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
-		Controller = World->SpawnActor<APlayerController>();
+		Controller = World->SpawnActor<AFirstPersonPlayerController>();
 		if (!Test.TestNotNull(TEXT("Shooter instance"), Shooter) || !Test.TestNotNull(TEXT("Weapon instance"), Weapon)
 			|| !Test.TestNotNull(TEXT("Controller instance"), Controller)) return false;
+		if (!Test.TestNotNull(TEXT("Wall-shot authority PlayerState"), Controller->GetPlayerState<AOutlierPlayerState>())) return false;
 		Controller->Possess(Shooter);
 		Controller->SetViewTarget(Shooter);
 		if (!bServer)
 		{
-			Controller->Player = NewObject<ULocalPlayer>(GEngine);
-			Controller->SetAsLocalPlayerController();
+			if (!OutlierInputTests::AssignControllerInputConfig(Test, *Controller)) return false;
+			ULocalPlayer* LocalPlayer = NewObject<ULocalPlayer>(GEngine);
+			LocalPlayer->PlayerAdded(nullptr, 0);
+			Controller->SetPlayer(LocalPlayer);
 		}
 		Controller->PlayerCameraManager->bUseClientSideCameraUpdates = bServer;
 		Shooter->GetCharacterMovement()->DisableMovement();
@@ -209,9 +214,14 @@ struct FWallShotWorld
 	~FWallShotWorld()
 	{
 		if (!World) return;
-		if (Controller) Controller->Player = nullptr;
 		GEngine->ShutdownWorldNetDriver(World);
 		if (World->HasBegunPlay()) World->EndPlay(EEndPlayReason::Quit);
+		if (ULocalPlayer* LocalPlayer = Controller ? Controller->GetLocalPlayer() : nullptr)
+		{
+			LocalPlayer->PlayerRemoved();
+			LocalPlayer->PlayerController = nullptr;
+			Controller->Player = nullptr;
+		}
 		World->DestroyWorld(true);
 		if (Instance) Instance->Shutdown();
 		World->SetPhysicsScene(nullptr);
@@ -595,8 +605,10 @@ bool FOutlierWallShotSlice4ContinuousTest::RunTest(const FString& Parameters)
 					Fixture.Tick(1);
 					if (Frame % 15 == 0) FireAndCompare();
 				}
-				TestTrue(FString::Printf(TEXT("W03 %s dedicated=%d edge=%s approach exercises production avoidance"),
-					Name, bServer, *Edge.ToString()), bSawAvoidance);
+				// 이 상하 경계는 보조 감지에만 닿는다. 실제 차폐를 만드는 정면·측면 경계는 회피를 유지한다.
+				const bool bVerticalEdge = !FMath::IsNearlyEqual(Edge.Z, ProbeCenter.Z);
+				TestEqual(FString::Printf(TEXT("W03 %s dedicated=%d edge=%s production avoidance matches clearance"),
+					Name, bServer, *Edge.ToString()), bSawAvoidance, !bVerticalEdge);
 				Fixture.Wall->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				Fixture.Tick(360);
 				FTransform Released;
@@ -692,7 +704,7 @@ bool FOutlierWallShotSlice4MultiMuzzleTest::RunTest(const FString& Parameters)
 	Turret->GetCharacterMovement()->DisableMovement();
 	if (AController* AI = Turret->GetController()) AI->UnPossess();
 	// 플레이어 빙의는 기존 반동의 그룹당 1회 규칙을 관측하기 위한 통제 조건이다.
-	APlayerController* TurretController = Fixture.World->SpawnActor<APlayerController>();
+	APlayerController* TurretController = Fixture.World->SpawnActor<AFirstPersonPlayerController>();
 	if (!TestNotNull(TEXT("Controlled turret owner controller"), TurretController)) return false;
 	TurretController->Possess(Turret);
 	TurretController->SetViewTarget(Turret);
