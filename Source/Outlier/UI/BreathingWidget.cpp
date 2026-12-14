@@ -93,7 +93,12 @@ void UBreathingWidget::ApplyBreathingSettings()
 			&& Material->GetScalarParameterValue(FMaterialParameterInfo(TEXT("PulseAmount")), ScalarValue)
 			&& Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("PulseColor")), ColorValue))
 		{
-			DynamicMaterial = UMaterialInstanceDynamic::Create(Material, this);
+			UMaterialInstanceDynamic* SourceMID = Cast<UMaterialInstanceDynamic>(Material);
+			DynamicMaterial = UMaterialInstanceDynamic::Create(SourceMID ? SourceMID->Parent.Get() : Material, this);
+			if (DynamicMaterial && SourceMID)
+			{
+				DynamicMaterial->CopyParameterOverrides(SourceMID);
+			}
 			BreathingImage->SetBrushFromMaterial(DynamicMaterial);
 		}
 	}

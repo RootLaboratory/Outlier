@@ -249,6 +249,7 @@ bool FOutlierReconnectPawnTeardownTest::RunTest(const FString& Parameters)
 	World->SetGameMode(URL);
 	URL.Port = 0;
 	if (!TestTrue(TEXT("Listen fixture starts"), World->Listen(URL))) return false;
+	World->InitializeActorsForPlay(URL);
 	AOutlierGameMode* Mode = World->GetAuthGameMode<AOutlierGameMode>();
 	if (!TestNotNull(TEXT("Actual authoritative GameMode exists"), Mode)) return false;
 	TestEqual(TEXT("Fixture is Listen"), World->GetNetMode(), NM_ListenServer);
@@ -258,9 +259,10 @@ bool FOutlierReconnectPawnTeardownTest::RunTest(const FString& Parameters)
 	auto SpawnGuest = [&]()
 	{
 		AFirstPersonPlayerController* Controller = World->SpawnActor<AFirstPersonPlayerController>();
-		AOutlierPlayerState* State = World->SpawnActor<AOutlierPlayerState>();
+		if (!TestNotNull(TEXT("Guest controller is initialized"), Controller)) return static_cast<AFirstPersonPlayerController*>(nullptr);
+		AOutlierPlayerState* State = Controller->GetPlayerState<AOutlierPlayerState>();
+		if (!TestNotNull(TEXT("Guest has the GameMode's PlayerState"), State)) return static_cast<AFirstPersonPlayerController*>(nullptr);
 		State->SetTemporaryPlayerId(FGuid::NewGuid());
-		Controller->PlayerState = State;
 		Mode->ListenGuestPlayerId = State->GetTemporaryPlayerId();
 		Mode->ListenGuestReconnectToken = FGuid::NewGuid();
 		AShooterCharacter* Pawn = World->SpawnActor<AShooterCharacter>(PawnClass);
@@ -268,6 +270,7 @@ bool FOutlierReconnectPawnTeardownTest::RunTest(const FString& Parameters)
 		return Controller;
 	};
 	AFirstPersonPlayerController* Guest = SpawnGuest();
+	if (!Guest) return false;
 	APawn* Pawn = Guest->GetPawn();
 	if (!TestNotNull(TEXT("Guest possesses a gameplay Pawn"), Pawn)) return false;
 	TestFalse(TEXT("Guest is remote"), Guest->IsLocalController());
@@ -285,6 +288,7 @@ bool FOutlierReconnectPawnTeardownTest::RunTest(const FString& Parameters)
 	Mode->ArenaRecoveryTickerHandle.Reset();
 
 	Guest = SpawnGuest();
+	if (!Guest) return false;
 	Pawn = Guest->GetPawn();
 	Mode->bListenHostReturnRequested = true;
 	Guest->Destroy();

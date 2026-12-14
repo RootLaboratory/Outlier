@@ -643,9 +643,18 @@ bool FOutlierMeleeRemoteMoveNotifyContinuityTest::RunTest(const FString& Paramet
 	(void)Parameters;
 	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
 	IConsoleVariable* QueuedEvents = IConsoleManager::Get().FindConsoleVariable(TEXT("a.EnableQueuedAnimEventsOnServer"));
-	if (!TestNotNull(TEXT("Engine server animation event switch"), QueuedEvents)) return false;
+	IConsoleVariable* WeaponDiagnostics = IConsoleManager::Get().FindConsoleVariable(TEXT("outlier.Log.Weapon"));
+	if (!TestNotNull(TEXT("Engine server animation event switch"), QueuedEvents)
+		|| !TestNotNull(TEXT("Weapon sweep diagnostic switch"), WeaponDiagnostics)) return false;
 	const int32 OriginalQueuedEvents = QueuedEvents->GetInt();
-	ON_SCOPE_EXIT { QueuedEvents->Set(OriginalQueuedEvents, ECVF_SetByCode); };
+	const int32 OriginalWeaponDiagnostics = WeaponDiagnostics->GetInt();
+	ON_SCOPE_EXIT
+	{
+		WeaponDiagnostics->SetWithCurrentPriority(OriginalWeaponDiagnostics);
+		QueuedEvents->SetWithCurrentPriority(OriginalQueuedEvents);
+	};
+	// The sweep observer consumes the weapon diagnostic stream, which is off by default.
+	WeaponDiagnostics->SetWithCurrentPriority(1);
 
 	for (bool bSuit : { false, true })
 	for (int32 Mode = 0; Mode < 4; ++Mode)
@@ -654,7 +663,7 @@ bool FOutlierMeleeRemoteMoveNotifyContinuityTest::RunTest(const FString& Paramet
 		// 3: 한 서버 프레임에 두 Move가 도착한 경우. 패킷 전송 자체는 이 격리 테스트의 범위 밖이다.
 		const bool bRemoteMove = Mode != 0;
 		const int32 MovesPerFrame = Mode == 3 ? 2 : 1;
-		QueuedEvents->Set(Mode == 2 ? 0 : 1, ECVF_SetByCode);
+		QueuedEvents->SetWithCurrentPriority(Mode == 2 ? 0 : 1);
 		FMeleeDedicatedWorld Fixture;
 		if (!Fixture.Initialize(*this, bSuit, 0)) return false;
 		USkeletalMeshComponent* Mesh = Fixture.Shooter->GetMesh();

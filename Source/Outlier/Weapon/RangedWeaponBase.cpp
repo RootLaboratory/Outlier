@@ -1105,23 +1105,32 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 				*BaseDirection.ToString(), *ShotDirection.ToString(), *TraceEndPoint.ToString(),
 				*GetNameSafe(HitActor), *GetNameSafe(Hit.GetComponent()), bOccluded, Hit.bStartPenetrating);
 		}
-#if WITH_DEV_AUTOMATION_TESTS
-		WallShotProbe::Observed().Broadcast({this, false, Start, BaseDirection,
-			ShotDirection, TraceEndPoint, FiredMuzzleSocketName, bHit,
-			GetPathNameSafe(Hit.GetActor()), GetPathNameSafe(Hit.GetComponent()), bool(Hit.bStartPenetrating),
-			Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, bOccluded});
+#if !UE_BUILD_SHIPPING
+		if (WallShotProbe::Observed().IsBound())
+		{
+			WallShotProbe::Observed().Broadcast({this, false, Start, BaseDirection,
+				ShotDirection, TraceEndPoint, FiredMuzzleSocketName, bHit,
+				GetPathNameSafe(Hit.GetActor()), GetPathNameSafe(Hit.GetComponent()), bool(Hit.bStartPenetrating),
+				Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, bOccluded});
+		}
 #endif
 		if (ShouldPlayDefaultFireFX()) MulticastPlayFireFX(Shot);
 
 		// Weapon fire uses the shared tag-driven world-audio path. The server resolves
 		// the weighted variant once and delivers it to relevant clients, so enemy,
 		// partner, and possessed-enemy weapons all follow the same network behavior.
-		if (bPlayShotSound && WeaponAudioContextTag.IsValid() && CachedAudioSubsystem)
+		const AAutoTurret* Turret = Cast<AAutoTurret>(WeaponOwner);
+		const FGameplayTag TurretAttackContext = Turret ? Turret->GetAttackAudioContext() : FGameplayTag();
+		// The laser turret sniper task already plays its own authored attack sound.
+		const bool bTurretTaskPlaysAttackSound = TurretAttackContext.IsValid() && IsA<ALaserWeapon>();
+		const FGameplayTag ShotAudioContext = WeaponAudioContextTag.IsValid() || bTurretTaskPlaysAttackSound
+			? WeaponAudioContextTag : TurretAttackContext;
+		if (bPlayShotSound && ShotAudioContext.IsValid() && CachedAudioSubsystem)
 		{
 			FOutlierAudioPlayRequest AudioRequest;
 			AudioRequest.EventTag = FGameplayTag::RequestGameplayTag(
 				FName(TEXT("Audio.Type.Weapon")));
-			AudioRequest.ContextTags.AddTag(WeaponAudioContextTag);
+			AudioRequest.ContextTags.AddTag(ShotAudioContext);
 			// Use the owning character for relevancy. Spawned enemy/partner weapon
 			// actors can be attached and independently culled even while their owner
 			// is relevant to the listener. The explicit location remains the muzzle.
@@ -1153,9 +1162,17 @@ bool ARangedWeaponBase::FireShotFromMuzzle(FName FiredMuzzleSocketName, bool bPl
 					TEXT("[WeaponAudio] Request rejected. Weapon='%s' Owner='%s' Context='%s' Location=%s"),
 					*GetNameSafe(this),
 					*GetNameSafe(WeaponOwner),
-					*WeaponAudioContextTag.ToString(),
+					*ShotAudioContext.ToString(),
 					*AudioRequest.Location.ToCompactString());
 			}
+		}
+		else if (bPlayShotSound && !ShotAudioContext.IsValid() && !bTurretTaskPlaysAttackSound
+			&& !bReportedMissingWeaponAudioContext)
+		{
+			bReportedMissingWeaponAudioContext = true;
+			UE_LOG(LogOutlier, Warning,
+				TEXT("[WeaponAudio] Missing WeaponAudioContextTag. Weapon='%s' Class='%s' Owner='%s'"),
+				*GetNameSafe(this), *GetNameSafe(GetClass()), *GetNameSafe(WeaponOwner));
 		}
 	}
 
@@ -1795,11 +1812,14 @@ void ARangedWeaponBase::MulticastPlayFireFX_Implementation(const FWeaponShotSnap
 	const bool bHasImpact = Shot.bHasImpact;
 	const uint8 Surface = Shot.Surface;
 	const FGameplayTag ImpactContext = Shot.ImpactContext;
-#if WITH_DEV_AUTOMATION_TESTS
+#if !UE_BUILD_SHIPPING
 	// 실제 클라이언트 소비 지점만 관측한다. Dedicated의 RPC 호출을 VFX 재생으로 세지 않는다.
-	WallShotProbe::Observed().Broadcast({this, true, Shot.Start, Shot.BaseDirection, Shot.Direction,
-		Shot.End, Shot.MuzzleSocket, Shot.bHasImpact, GetPathNameSafe(Shot.HitActor), TEXT(""),
-		Shot.bStartPenetrating, Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, Shot.bOccluded, true});
+	if (WallShotProbe::Observed().IsBound())
+	{
+		WallShotProbe::Observed().Broadcast({this, true, Shot.Start, Shot.BaseDirection, Shot.Direction,
+			Shot.End, Shot.MuzzleSocket, Shot.bHasImpact, GetPathNameSafe(Shot.HitActor), TEXT(""),
+			Shot.bStartPenetrating, Shot.ShotId, Shot.EquipmentRevision, Shot.ServerTime, Shot.bOccluded, true});
+	}
 #endif
 
 	// 총구/소유자 메시가 없더라도 서버가 확정한 피격 효과는 한 번 처리한다.
@@ -2379,17 +2399,6 @@ void ARangedWeaponBase::BeginPlay()
 	if (!EmptyAudioContextTag.IsValid() && WeaponType == EWeaponType::Rifle)
 	{
 		EmptyAudioContextTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Audio.Context.Player.01.Type.Rifle.Empty")));
-	}
-
-	if (!WeaponAudioContextTag.IsValid())
-	{
-		UE_LOG(
-			LogOutlier,
-			Warning,
-			TEXT("[WeaponAudio] Missing WeaponAudioContextTag. Weapon='%s' Class='%s' Owner='%s'"),
-			*GetNameSafe(this),
-			*GetNameSafe(GetClass()),
-			*GetNameSafe(WeaponOwner));
 	}
 
 	if (!IsEquipped())

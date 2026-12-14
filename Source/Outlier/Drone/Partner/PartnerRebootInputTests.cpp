@@ -15,13 +15,14 @@
 #include "GAS/Data/OutlierVitalityDataRow.h"
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "GameplayTags/OutlierGameplayTags.h"
+#include "Input/ControllerInputTestHelpers.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "OutlierPlayerState.h"
 #include "Settings/LocalPlayerSettingsSubsystem.h"
+#include "Shooter/ShooterCharacter.h"
 #include "TimerManager.h"
-#include "Tutorial/Actors/Tuto_Pistol.h"
 #include "Weapon/LaserWeapon.h"
 #include "Weapon/RangedWeaponBase.h"
 
@@ -35,23 +36,32 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
 		MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("PartnerRebootInputTest")));
 	if (!TestNotNull(TEXT("Reboot input test world exists"), World)) return false;
-	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+	Context.SetCurrentWorld(World);
+	OutlierInputTests::FLocalPlayerViewport Viewport(*World, Context);
 	World->InitializeActorsForPlay(FURL());
 	APartnerCharacter* Partner = World->SpawnActor<APartnerCharacter>();
-	APartnerPlayerController* Controller = World->SpawnActor<APartnerPlayerController>();
-	AOutlierPlayerState* PlayerState = World->SpawnActor<AOutlierPlayerState>();
+	UClass* ControllerClass = LoadClass<APartnerPlayerController>(nullptr,
+		TEXT("/Game/Blueprints/Partner/BP_PartnerPlayerController.BP_PartnerPlayerController_C"));
+	APartnerPlayerController* Controller = ControllerClass ? World->SpawnActor<APartnerPlayerController>(ControllerClass) : nullptr;
+	UClass* ShooterClass = LoadClass<AShooterCharacter>(nullptr,
+		TEXT("/Game/Blueprints/Shooter/BP_ShooterCharacter.BP_ShooterCharacter_C"));
+	AShooterCharacter* Shooter = ShooterClass ? World->SpawnActor<AShooterCharacter>(
+		ShooterClass, FVector(0, -10000, 0), FRotator::ZeroRotator) : nullptr;
+	FActorSpawnParameters StateSpawn;
+	StateSpawn.Owner = Controller;
+	AOutlierPlayerState* PlayerState = World->SpawnActor<AOutlierPlayerState>(StateSpawn);
 	ON_SCOPE_EXIT
 	{
 		if (Partner)
 		{
 			Partner->GetPartnerVitalityComponent()->BeginOwnerTeardown();
-			Partner->Controller = nullptr;
 		}
 		if (Controller)
 		{
-			Controller->SetPawn(nullptr);
-			Controller->Player = nullptr;
+			Controller->UnPossess();
 		}
+		Viewport.Shutdown();
 		GEngine->ShutdownWorldNetDriver(World);
 		World->DestroyWorld(true);
 		World->SetPhysicsScene(nullptr);
@@ -60,16 +70,24 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	};
 	if (!TestNotNull(TEXT("Native Partner exists"), Partner)
 		|| !TestNotNull(TEXT("Partner controller exists"), Controller)
+		|| !TestNotNull(TEXT("Pair Shooter exists"), Shooter)
 		|| !TestNotNull(TEXT("Partner PlayerState exists"), PlayerState)) return false;
 
-	// 실제 입력/생존 콜백을 사용하되 BeginPlay의 프로덕션 DataTable과 에셋 초기화는 실행하지 않는다.
-	Partner->Controller = Controller;
-	Controller->SetPawn(Partner);
+	const UClass* PartnerClass = LoadClass<APartnerCharacter>(nullptr,
+		TEXT("/Game/Blueprints/Partner/BP_PartnerCharacter.BP_PartnerCharacter_C"));
+	const APartnerCharacter* PartnerDefaults = PartnerClass ? PartnerClass->GetDefaultObject<APartnerCharacter>() : nullptr;
+	USkeletalMesh* PartnerMesh = PartnerDefaults ? PartnerDefaults->GetMesh()->GetSkeletalMeshAsset() : nullptr;
+	if (!TestNotNull(TEXT("Authored Partner body mesh exists"), PartnerMesh)) return false;
+	Partner->GetMesh()->SetSkeletalMeshAsset(PartnerMesh);
+	Partner->InputConfig = PartnerDefaults->InputConfig;
+
+	// ReceivedPlayer can begin spectating. Attach the local player before possessing its gameplay pawn.
+	PlayerState->SetShooterCharacter(Shooter);
 	Controller->SetPlayerState(PlayerState);
-	Partner->SetPlayerState(PlayerState);
-	Controller->Player = NewObject<ULocalPlayer>(GEngine);
+	if (!Viewport.SetPlayer(*this, *Controller)) return false;
+	Controller->Possess(Partner);
+	if (!TestTrue(TEXT("Fixture is locally controlled"), Partner->IsLocallyControlled())) return false;
 	Partner->AccelerateInputKeys = { EKeys::LeftShift };
-	TestTrue(TEXT("Fixture is locally controlled"), Partner->IsLocallyControlled());
 	UOutlierAbilitySystemComponent* AbilitySystem = Partner->GetOutlierAbilitySystemComponent();
 	AbilitySystem->InitializeForPawn(Partner);
 	UPartnerCombatComponent* Combat = Partner->FindComponentByClass<UPartnerCombatComponent>();
@@ -191,22 +209,13 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Synthetic Started after Flush cannot rearm boost"), Partner->bIsAccelerate != 0);
 	ReleaseBoost();
 
-	// RangedWeaponBase는 abstract다. 공격 구현을 그대로 상속하는 구체 native 권총을 사용한다.
-	ARangedWeaponBase* Weapon = World->SpawnActor<ATuto_Pistol>();
-	if (!TestNotNull(TEXT("Native ranged weapon exists"), Weapon)) return false;
 	UClass* PistolClass = LoadClass<ARangedWeaponBase>(nullptr,
 		TEXT("/Game/Blueprints/Partner/Weapon/BP_PartnerGun.BP_PartnerGun_C"));
-	if (!TestNotNull(TEXT("Partner Pistol Blueprint resolves"), PistolClass))
-	{
-		return false;
-	}
-	const ARangedWeaponBase* PistolDefaults = PistolClass->GetDefaultObject<ARangedWeaponBase>();
-	USkeletalMesh* PistolMesh = PistolDefaults->GetThirdPersonWeaponMesh()->GetSkeletalMeshAsset();
+	ARangedWeaponBase* Weapon = PistolClass ? World->SpawnActor<ARangedWeaponBase>(PistolClass) : nullptr;
+	if (!TestNotNull(TEXT("Authored Partner Pistol exists"), Weapon)) return false;
+	Weapon->DispatchBeginPlay();
 	USkeletalMeshComponent* PistolMuzzle = Weapon->GetThirdPersonWeaponMesh();
-	PistolMuzzle->SetSkeletalMeshAsset(PistolMesh);
-	// 서버 발사를 위해 3인칭 총구만 준비한다. 1인칭 총구가 없는 연출 진단은 검증 범위에서 제외한다.
-	AddExpectedError(TEXT("[PartnerWeaponVFX][FP] Failed: no valid muzzle transform."),
-		EAutomationExpectedErrorFlags::Contains, 4, false);
+	USkeletalMesh* PistolMesh = PistolMuzzle->GetSkeletalMeshAsset();
 	Weapon->WeaponOwner = Partner;
 	Weapon->bIsEquipped = true;
 	Weapon->MagazineSize = 5;
@@ -384,7 +393,6 @@ bool FPartnerRebootInputTest::RunTest(const FString& Parameters)
 	AddExpectedError(TEXT("[TurretDiag][LaserWeapon] MissingSocket"), EAutomationExpectedErrorFlags::Contains, 1, false);
 	TestEqual(TEXT("Laser cannot charge without the equipped Pistol's third-person socket"), Laser->BeginConfiguredCharge(), 0u);
 
-	Weapon->GetFirstPersonWeaponMesh()->SetSkeletalMeshAsset(PistolDefaults->GetFirstPersonWeaponMesh()->GetSkeletalMeshAsset());
 	PistolMuzzle->SetSkeletalMeshAsset(PistolMesh);
 	Combat->TryStartLaserCharge();
 	TestTrue(TEXT("Right press starts the equipped laser charge"), Combat->IsLaserCharging());

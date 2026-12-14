@@ -2974,6 +2974,7 @@ bool FOutlierGasShooterWeaponOverchargeTest::RunTest(const FString& Parameters)
 	ShooterASC->SetNumericAttributeBase(UOutlierShieldAttributeSet::GetPartnerShieldAttribute(), 5.0f);
 	TestTrue(TEXT("Weapon Overcharge fixture acquires the suit and ability grant"),
 		PrepareShooterSuitTest(Shooter, OutlierGameplayTags::Ability::Shooter::WeaponOvercharge()));
+	TestTrue(TEXT("Weapon Overcharge fixture applies Suit presentation"), Shooter->SetSuitPresentation(true));
 	FOutlierShooterSuitConfig OverchargeConfig = ShooterASC->GetShooterSuitConfig();
 	OverchargeConfig.WeaponOvercharge.CooldownSeconds = 25.0f;
 	TestTrue(TEXT("Weapon Overcharge fixture configures its cooldown"), ShooterASC->UpdateShooterSuitConfig(OverchargeConfig));

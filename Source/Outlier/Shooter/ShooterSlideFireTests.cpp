@@ -72,7 +72,8 @@ bool FShooterSlideFireTest::RunTest(const FString& Parameters)
 	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AShooterCharacter* Shooter = World->SpawnActor<AShooterCharacter>(ShooterClass,
 		FVector(0.0, 0.0, 200.0), FRotator::ZeroRotator, Spawn);
-	if (!TestNotNull(TEXT("Shooter fixture"), Shooter))
+	if (!TestNotNull(TEXT("Shooter fixture"), Shooter)
+		|| !TestTrue(TEXT("Firearm fixture applies Suit presentation"), Shooter->SetSuitPresentation(true)))
 	{
 		return false;
 	}

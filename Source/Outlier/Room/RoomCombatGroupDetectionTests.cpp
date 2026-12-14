@@ -126,6 +126,7 @@ namespace
 		~FPursuitWorld()
 		{
 			Combat->CombatEventObserverForTesting = nullptr;
+			World->EndPlay(EEndPlayReason::Quit);
 			GEngine->ShutdownWorldNetDriver(World);
 			World->DestroyWorld(false);
 			GameInstance->Shutdown();

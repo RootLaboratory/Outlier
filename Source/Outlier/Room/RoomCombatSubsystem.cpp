@@ -25,6 +25,7 @@
 #include "OutlierPlayerState.h"
 #include "Room/RoomCombatBarrier.h"
 #include "Room/RoomCombatDefinition.h"
+#include "Network/OutlierArenaCapacityBots.h"
 #include "Room/RoomCombatSpawnPoint.h"
 #include "Room/RoomVolume.h"
 #include "Room/RoomTagComponent.h"
@@ -204,6 +205,30 @@ void URoomCombatSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		UE_LOG(LogTemp, Warning,
 			TEXT("[RoomCombat] Integrated RoomCombatDefinition is not configured."));
 	}
+#if !UE_BUILD_SHIPPING
+	else if (ArenaCapacityBots::UsesMixedEnemyWave(InWorld))
+	{
+		const FGameplayTag BenchRoom = FGameplayTag::RequestGameplayTag(FName(TEXT("Room.Level01")), false);
+		URoomCombatDefinition* BenchDefinition = DuplicateObject<URoomCombatDefinition>(CombatDefinition, this);
+		FRoomCombatRoomDefinition* Room = BenchDefinition->RoomDefinitions.FindByPredicate(
+			[BenchRoom](const FRoomCombatRoomDefinition& Entry) { return Entry.RoomTag == BenchRoom; });
+		if (Room && Room->CombatPhases.IsValidIndex(0))
+		{
+			FRoomCombatPhaseDefinition& Phase = Room->CombatPhases[0];
+			Phase.StartPolicy = ERoomCombatPhaseStartPolicy::ExternalTrigger;
+			Phase.Waves.SetNum(1);
+			FRoomCombatWaveDefinition& Wave = Phase.Waves[0];
+			Wave = FRoomCombatWaveDefinition();
+			Wave.SpawnMode = ERoomCombatWaveSpawnMode::SpawnFromObjects;
+			Wave.ExpectedWaveTurretCount = 4;
+			Wave.Enemies = {
+				{TSoftClassPtr<AEnemyBase>(FSoftObjectPath(TEXT("/Game/Blueprints/Enemy/VECDrone/BP_VECDrone_Explosion.BP_VECDrone_Explosion_C"))), 3},
+				{TSoftClassPtr<AEnemyBase>(FSoftObjectPath(TEXT("/Game/Blueprints/Enemy/VECDrone/BP_VECDrone_Gun.BP_VECDrone_Gun_C"))), 3}
+			};
+			CombatDefinition = BenchDefinition;
+		}
+	}
+#endif
 }
 
 const FRoomCombatRoomDefinition* URoomCombatSubsystem::FindRoomDefinition(FGameplayTag RoomTag) const
@@ -2324,6 +2349,13 @@ void URoomCombatSubsystem::RegisterPreplacedEnemy(AEnemyBase* Enemy)
 	{
 		return;
 	}
+#if !UE_BUILD_SHIPPING
+	if (ArenaCapacityBots::UsesMixedEnemyWave(*World) && RoomTag.GetTagName() == TEXT("Room.Level01"))
+	{
+		Enemy->Destroy();
+		return;
+	}
+#endif
 	if (const UOutlierArenaSubsystem* Arena = World->GetSubsystem<UOutlierArenaSubsystem>();
 		Arena && Enemy->GetCombatGameplayGeneration() != static_cast<int32>(Arena->GetGameplayGeneration()))
 	{

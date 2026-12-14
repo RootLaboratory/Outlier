@@ -75,20 +75,23 @@ bool FEnemyCombatTacticalStateBindingsTest::RunTest(const FString& Parameters)
 	if (bInstall && !TestFalse(TEXT("Migration does not save an already dirty package"), Tree->GetOutermost()->IsDirty())) return false;
 	TArray<UStateTreeState*> States;
 	for (UStateTreeState* Root : Data->SubTrees) CollectTacticalStates(Root, States);
-	int32 FlightTasks = 0;
+	int32 QueryDrivenFlightTasks = 0;
 	for (const UStateTreeState* State : States)
 	{
 		for (const FStateTreeEditorNode& Task : State->Tasks)
 		{
 			const auto* Fly = Task.Node.GetPtr<FEnemyFlyToLocationTask>();
 			if (!Fly) continue;
-			++FlightTasks;
 			TestFalse(TEXT("Saved Move reselection preserves its current route and speed clock"), Fly->bShouldStateChangeOnReselect);
+			const auto* Flight = Task.Instance.GetPtr<FEnemyFlyToLocationTaskInstanceData>();
+			if (!TestNotNull(TEXT("Saved flight task has instance data"), Flight)) continue;
+			bool bDestinationBound = false;
 			bool bQueryDestination = false;
 			for (const auto& Binding : Data->EditorBindings.GetBindings())
 			{
 				if (Binding.IsOutputBinding() || Binding.GetTargetPath().GetStructID() != Task.ID
 					|| Binding.GetTargetPath().ToString() != TEXT("Destination")) continue;
+				bDestinationBound = true;
 				for (const UStateTreeState* SourceState : States)
 					for (const FStateTreeEditorNode& Source : SourceState->Tasks)
 					{
@@ -104,10 +107,20 @@ bool FEnemyCombatTacticalStateBindingsTest::RunTest(const FString& Parameters)
 								&& Publication.GetSourcePath().ToString() == Binding.GetSourcePath().ToString();
 					}
 			}
-			TestTrue(TEXT("Saved Select publishes the replacement destination to Move"), bQueryDestination);
+			if (Flight->bRecoveryReposition)
+			{
+				// 회복 이동은 Pawn 요청을 소비하고 Task 안에서 목적지를 선택한다.
+				TestFalse(TEXT("Recovery flight owns its destination"), bDestinationBound);
+			}
+			else
+			{
+				++QueryDrivenFlightTasks;
+				TestTrue(FString::Printf(TEXT("Saved Select publishes the replacement destination to %s"),
+					*State->GetPath()), bQueryDestination);
+			}
 		}
 	}
-	TestTrue(TEXT("Saved Gun tree contains tactical flight tasks"), FlightTasks > 0);
+	TestTrue(TEXT("Saved Gun tree contains query-driven tactical flight tasks"), QueryDrivenFlightTasks > 0);
 	FGuid Assessment;
 	int32 AssessmentCount = 0;
 	auto FindAssessment = [&](const TArray<FStateTreeEditorNode>& Tasks)

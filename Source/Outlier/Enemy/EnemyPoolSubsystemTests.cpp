@@ -19,10 +19,12 @@
 #include "Components/StateTreeComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/GameModeBase.h"
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "Misc/AutomationTest.h"
 #include "Network/OutlierArenaSubsystem.h"
+#include "OutlierPlayerState.h"
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
@@ -58,6 +60,9 @@ bool FEnemyPoolHackStateTest::RunTest(const FString& Parameters)
 	};
 	UEnemyPoolSubsystem* Pool = World->GetSubsystem<UEnemyPoolSubsystem>();
 	if (!TestNotNull(TEXT("Pool subsystem"), Pool)) return false;
+	AGameModeBase* GameMode = World->GetAuthGameMode();
+	if (!TestNotNull(TEXT("Authority game mode for possession"), GameMode)) return false;
+	GameMode->PlayerStateClass = AOutlierPlayerState::StaticClass();
 	FActorSpawnParameters PartnerSpawn;
 	PartnerSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	APartnerCharacter* Partner = World->SpawnActor<APartnerCharacter>(APartnerCharacter::StaticClass(), FTransform::Identity, PartnerSpawn);

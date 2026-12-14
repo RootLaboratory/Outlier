@@ -7,12 +7,13 @@ class AActor;
 class UWorld;
 struct FWeaponValues;
 
-struct FWeaponWallLeanProbe
+struct FWeaponWallClearanceProbe
 {
 	FVector View = FVector::ZeroVector;
 	FVector Muzzle = FVector::ZeroVector;
 	FVector MuzzleForward = FVector::ForwardVector;
 	bool bValid = false;
+	bool bLeaning = false;
 };
 
 // 각 프레임이 끝난 서버 추정 시각과 입력만 보관한다. 렌더 포즈는 재생 입력에 포함하지 않는다.
@@ -23,7 +24,7 @@ struct FWeaponWallPredictionFrame
 	FVector DetectionOrigin = FVector::ZeroVector;
 	FRotator AimRotation = FRotator::ZeroRotator;
 	bool bAiming = false;
-	FWeaponWallLeanProbe LeanProbe;
+	FWeaponWallClearanceProbe ClearanceProbe;
 };
 
 // 한 번 갱신한 상태를 판정과 표시가 함께 읽는다. AnimInstance나 렌더 소켓은 입력이 아니다.
@@ -113,7 +114,7 @@ struct OUTLIER_API FWeaponWallAvoidanceState
 	void Update(UWorld* World, const AActor* Shooter, const AActor* Weapon,
 		const FVector& DetectionOrigin, const FRotator& AimRotation,
 		float DeltaSeconds, const FWeaponValues* WeaponValues, float ActionAlpha = 0.0f,
-		const FWeaponWallLeanProbe& LeanProbe = {});
+		const FWeaponWallClearanceProbe& ClearanceProbe = {});
 
 	// Pose 평가로 얻은 총구와 카메라 기준을 같은 진행도로 연결한다. 조회는 상태를 바꾸지 않는다.
 	bool ResolveShotTransform(const FTransform& View, const FTransform& AvoidedMuzzle, FTransform& Out) const;

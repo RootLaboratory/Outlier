@@ -3,6 +3,7 @@
 #include "FirstPerson/FirstPersonPlayerController.h"
 #include "FirstPerson/FirstPersonCharacter.h"
 #include "OutlierGameMode.h"
+#include "OutlierPlayerState.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -30,6 +31,15 @@ bool FPresentationProtectionPairRestoreTest::RunTest(const FString& Parameters)
 	AFirstPersonCharacter* FirstPawn = World->SpawnActor<AFirstPersonCharacter>();
 	AFirstPersonCharacter* SecondPawn = World->SpawnActor<AFirstPersonCharacter>();
 	if (!First || !Second || !FirstPawn || !SecondPawn) return false;
+	FActorSpawnParameters StateSpawn;
+	StateSpawn.Owner = First;
+	AOutlierPlayerState* FirstState = World->SpawnActor<AOutlierPlayerState>(StateSpawn);
+	StateSpawn.Owner = Second;
+	AOutlierPlayerState* SecondState = World->SpawnActor<AOutlierPlayerState>(StateSpawn);
+	if (!TestNotNull(TEXT("First player's authority state"), FirstState)
+		|| !TestNotNull(TEXT("Second player's authority state"), SecondState)) return false;
+	First->SetPlayerState(FirstState);
+	Second->SetPlayerState(SecondState);
 	First->Possess(FirstPawn);
 	Second->Possess(SecondPawn);
 	const FGuid Id = FGuid::NewGuid();

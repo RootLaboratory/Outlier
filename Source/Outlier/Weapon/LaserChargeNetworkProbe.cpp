@@ -10,6 +10,7 @@
 #include "GAS/OutlierAbilitySystemComponent.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/CommandLine.h"
+#include "Misc/DelayedAutoRegister.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -420,18 +421,15 @@ namespace
 	};
 
 	FLaserChargeNetworkProbe Probe;
-	struct FRegisterLaserChargeProbe
+	FDelayedAutoRegisterHelper RegisterLaserChargeProbe(EDelayedRegisterRunPhase::EndOfEngineInit, []
 	{
-		FRegisterLaserChargeProbe()
+		if (FParse::Value(FCommandLine::Get(), TEXT("OutlierLaserChargeOutput="), Probe.Output)
+			&& FParse::Value(FCommandLine::Get(), TEXT("OutlierLaserChargeRole="), Probe.Role))
 		{
-			if (FParse::Value(FCommandLine::Get(), TEXT("OutlierLaserChargeOutput="), Probe.Output)
-				&& FParse::Value(FCommandLine::Get(), TEXT("OutlierLaserChargeRole="), Probe.Role))
-			{
-				FWorldDelegates::OnWorldPostActorTick.AddRaw(&Probe, &FLaserChargeNetworkProbe::Tick);
-				WallShotProbe::Observed().AddRaw(&Probe, &FLaserChargeNetworkProbe::OnShot);
-			}
+			FWorldDelegates::OnWorldPostActorTick.AddRaw(&Probe, &FLaserChargeNetworkProbe::Tick);
+			WallShotProbe::Observed().AddRaw(&Probe, &FLaserChargeNetworkProbe::OnShot);
 		}
-	} RegisterLaserChargeProbe;
+	});
 }
 
 #endif

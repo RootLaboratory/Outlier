@@ -71,9 +71,6 @@ AAutoTurret::AAutoTurret()
 
 	// 데디 서버에서도 전개 애니메이션의 본 위치를 갱신해야 Physics Asset이 열린 해치 위치를 따라간다.
 	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-	// 몸체의 목 본은 전개 높이를 따라가고, 별도 Head 피벗의 조준 회전은 상속하지 않는다.
-	HackTargetPoint->SetupAttachment(GetMesh(), HackTargetNeckBone);
-
 	TurretHeadPivot = CreateDefaultSubobject<USceneComponent>(TEXT("TurretHeadPivot"));
 	TurretHeadPivot->SetupAttachment(GetRootComponent());
 	TurretHeadPivot->SetIsReplicated(true);
@@ -192,6 +189,17 @@ void AAutoTurret::BeginPlay()
 	SaveSubsystem->UnregisterPersistentTurretId(PersistentTurretId, this);
 	bPersistentTurretIdRegistered = false;
 }
+
+#if !UE_BUILD_SHIPPING
+void AAutoTurret::ConfigureArenaCapacityWave(FGameplayTag RoomTag, FName TurretId)
+{
+	check(HasAuthority() && !HasActorBegunPlay());
+	GetRoomTagComp()->AssignDefaultRoomTag(RoomTag);
+	CombatPhaseIndex = 0;
+	WaveIndex = 0;
+	PersistentTurretId = TurretId;
+}
+#endif
 
 #if WITH_DEV_AUTOMATION_TESTS
 void AAutoTurret::ConfigureWaveRegistrationForTesting(

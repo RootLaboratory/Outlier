@@ -1078,11 +1078,12 @@ bool FOutlierBoneSightDedicatedPoseTest::RunTest(const FString& Parameters)
 	Shooter->GetMesh()->bOnlyAllowAutonomousTickPose = true;
 	float MoveTime = 0.0f;
 	UClass* RifleClass = LoadClass<AWeaponBase>(nullptr, TEXT("/Game/Blueprints/Weapon/BP_Rifle.BP_Rifle_C"));
-	if (!TestNotNull(TEXT("Production rifle class"), RifleClass)) return false;
+	UClass* PistolClass = LoadClass<AWeaponBase>(nullptr, TEXT("/Game/Blueprints/Weapon/BP_Pistol.BP_Pistol_C"));
+	if (!TestNotNull(TEXT("Production rifle class"), RifleClass)
+		|| !TestNotNull(TEXT("Production pistol class"), PistolClass)) return false;
 	AWeaponBase* Rifle = Fixture.World->SpawnActor<AWeaponBase>(RifleClass, Spawn);
-	if (!Rifle) return false;
-	Shooter->AFirstPersonCharacter::EquipWeapon(Rifle);
-	Shooter->RefreshWeaponMode();
+	AWeaponBase* Pistol = Fixture.World->SpawnActor<AWeaponBase>(PistolClass, Spawn);
+	if (!Rifle || !Pistol) return false;
 	FCanBeSeenFromContext Context;
 	Context.ObserverLocation = FVector(1000, 0, 1200);
 	FVector Seen;
@@ -1118,6 +1119,8 @@ bool FOutlierBoneSightDedicatedPoseTest::RunTest(const FString& Parameters)
 	for (const bool bSuit : { true, false })
 	{
 		if (!TestTrue(TEXT("Production Suit presentation changes"), Shooter->SetSuitPresentation(bSuit))) continue;
+		Shooter->AFirstPersonCharacter::EquipWeapon(bSuit ? Rifle : Pistol);
+		Shooter->RefreshWeaponMode();
 		Advance(15);
 		TestTrue(TEXT("Unrendered dedicated bones become visible through normal world ticks"), Query() == UAISense_Sight::EVisibilityResult::Visible);
 		TestEqual(TEXT("All registered bones are traced"), Sync, Shooter->ResolveSightBoneRegistration().GetBoneIndices().Num());

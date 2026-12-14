@@ -96,7 +96,7 @@ struct FWallPoseFixture
 		}
 	}
 
-	bool Initialize(FAutomationTestBase& Test, const TCHAR* Name)
+	bool Initialize(FAutomationTestBase& Test, const TCHAR* Name, bool bSuit = true)
 	{
 		World = UWorld::CreateWorld(EWorldType::Game, false,
 			MakeUniqueObjectName(nullptr, UWorld::StaticClass(), TEXT("WallPoseAssets")), GetTransientPackage());
@@ -129,7 +129,7 @@ struct FWallPoseFixture
 		Controller->SetAsLocalPlayerController();
 		Controller->Possess(Shooter);
 		Shooter->GetCharacterMovement()->DisableMovement();
-		Shooter->SetSuitPresentation(true);
+		if (!Test.TestTrue(TEXT("Production presentation applies"), Shooter->SetSuitPresentation(bSuit))) return false;
 		Shooter->AFirstPersonCharacter::EquipWeapon(Weapon);
 		Shooter->RefreshWeaponMode();
 		Shooter->GetFirstPersonMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -206,7 +206,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOutlierWallShotPoseAssetsTest, "Outlier.Weapon
 bool FOutlierWallShotPoseAssetsTest::RunTest(const FString& Parameters)
 {
 	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
+	{
+		FWallPoseFixture Workwear;
+		if (!Workwear.Initialize(*this, TEXT("Pistol"), false)) return false;
+		FWeaponWallShotPose ShotPose;
+		const bool bInitialized = ShotPose.Initialize(*Workwear.Shooter, *Workwear.Weapon);
+		TestTrue(TEXT("Workwear pistol finds its nested locomotion entry pose: ") + ShotPose.GetDiagnostic(), bInitialized);
+	}
 	TArray<FString> Graph;
+	ExportGraph(TEXT("/Game/Characters/1P/Workwear/1_Meshes/Animations/ABP_FPS_Workwear.ABP_FPS_Workwear_C"), Graph);
 	ExportGraph(TEXT("/Game/Characters/1P/Suit/1_Meshes/Animations/ABP_FPS_ShooterArm.ABP_FPS_ShooterArm_C"), Graph);
 	ExportGraph(TEXT("/Game/Characters/1P/Suit/1_Meshes/Animations/ABP_FP_ArmsProcedural.ABP_FP_ArmsProcedural_C"), Graph);
 	TArray<FString> Rows;

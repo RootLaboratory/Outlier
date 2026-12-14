@@ -195,6 +195,11 @@ bool FShooterDefaultMeleeTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Owned hammer is not a world pickup"), Hammer->CanBePickedUpBy(Shooter));
 	};
 	CheckHammerPresentation(true);
+	if (!TestTrue(TEXT("Rifle pickup fixture applies Suit presentation"), Shooter->SetSuitPresentation(true)))
+	{
+		CleanupWorld();
+		return false;
+	}
 
 	AWeaponBase* RiflePickup = World->SpawnActor<AWeaponBase>(RifleClass);
 	AWeaponBase* PistolPickup = World->SpawnActor<AWeaponBase>(PistolClass);

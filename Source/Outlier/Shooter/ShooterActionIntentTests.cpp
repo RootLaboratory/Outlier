@@ -382,6 +382,7 @@ bool FShooterActionIntentTest::RunTest(const FString& Parameters)
 	const auto* IntervalProperty = FindFProperty<FFloatProperty>(ARangedWeaponBase::StaticClass(), TEXT("AttackInterval"));
 	const auto* AutomaticProperty = FindFProperty<FBoolProperty>(ARangedWeaponBase::StaticClass(), TEXT("bIsAutomatic"));
 	if (!TestNotNull(TEXT("Rifle fixture"), RifleClass) || !InfiniteAmmo || !IntervalProperty || !AutomaticProperty) return false;
+	if (!TestTrue(TEXT("Firearm fixture applies Suit presentation"), Shooter->SetSuitPresentation(true))) return false;
 	auto TickFireTimers = [World](float Delta)
 	{
 		++GFrameCounter;

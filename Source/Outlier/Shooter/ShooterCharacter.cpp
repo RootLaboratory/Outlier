@@ -2484,7 +2484,7 @@ bool AShooterCharacter::TryGetWallShotTransform(FTransform& OutTransform) const
 {
 	const AWeaponBase* Weapon = GetCurrentWeapon();
 	if ((!HasAuthority() && !IsLocallyControlled()) || IsDead() || !IsValid(Weapon)
-		|| !Weapon->IsA<ARangedWeaponBase>() || WallAvoidanceWeapon.Get() != Weapon)
+		|| !Weapon->IsA<ARangedWeaponBase>())
 	{
 		return false;
 	}
@@ -2495,6 +2495,7 @@ bool AShooterCharacter::TryGetWallShotTransform(FTransform& OutTransform) const
 		OutTransform = View;
 		return true;
 	}
+	if (WallAvoidanceWeapon.Get() != Weapon) return false;
 	const UProceduralAnimValues* Values = Weapon->GetFirstPersonProceduralValues();
 	FTransform Muzzle;
 	return Values && WeaponWallShotPose.Evaluate(WeaponWallAvoidanceState, Values->WeaponValues,
@@ -2675,20 +2676,21 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 	}
 	const FVector DetectionOrigin = GetBaseLeanViewLocation();
 	const FRotator AimRotation = GetBaseAimRotation();
-	FWeaponWallLeanProbe LeanProbe;
-	if (Values && !FMath::IsNearlyZero(CurrentLeanAlpha))
+	FWeaponWallClearanceProbe ClearanceProbe;
+	if (Values)
 	{
 		const FTransform View = GetWallShotViewTransform();
 		FTransform Muzzle;
 		// 서버 사격과 같은 시점 및 캐시를 사용한다. 회피 오프셋을 빼서 해제 판정의 순환을 끊는다.
 		if (WeaponWallShotPose.Evaluate({}, Values->WeaponValues, WeaponWallAvoidanceState.AimAlpha, View, Muzzle))
 		{
-			LeanProbe = { View.GetLocation(), Muzzle.GetLocation(), Muzzle.GetUnitAxis(EAxis::X), true };
+			ClearanceProbe = { View.GetLocation(), Muzzle.GetLocation(), Muzzle.GetUnitAxis(EAxis::X),
+				true, !FMath::IsNearlyZero(CurrentLeanAlpha) };
 		}
 	}
 	// 기존 Actor 갱신에서 한 번 예측한 뒤 보정을 소비한다. 사격/AnimBP 조회는 시간을 진행시키지 않는다.
 	WeaponWallAvoidanceState.Update(GetWorld(), this, Weapon, DetectionOrigin,
-		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr, 0.0f, LeanProbe);
+		AimRotation, DeltaSeconds, Values ? &Values->WeaponValues : nullptr, 0.0f, ClearanceProbe);
 	if (Values)
 	{
 		WeaponWallAvoidanceState.UpdateAim(IsAiming(), DeltaSeconds, Values->WeaponValues);
@@ -2698,7 +2700,7 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 			if (WallPredictionFrames.Max() < MaxPredictionFrames + 1) WallPredictionFrames.Reserve(MaxPredictionFrames + 1);
 			const double Now = GetWallAvoidanceServerTime();
 			if (!WallPredictionFrames.IsEmpty() && Now < WallPredictionFrames.Last().ServerTime) WallPredictionFrames.Reset();
-			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming(), LeanProbe});
+			WallPredictionFrames.Add({Now, DeltaSeconds, DetectionOrigin, AimRotation, IsAiming(), ClearanceProbe});
 			int32 Expired = 0;
 			while (Expired < WallPredictionFrames.Num()
 				&& (WallPredictionFrames.Num() - Expired > MaxPredictionFrames || Now - WallPredictionFrames[Expired].ServerTime > 1.0)) ++Expired;
@@ -3130,6 +3132,21 @@ bool AShooterCharacter::WantsToAim() const
 	return CombatComponent ? CombatComponent->WantsToAim() : false;
 }
 
+bool AShooterCharacter::IsAimInputHeld() const
+{
+	const APlayerController* PlayerController = Cast<APlayerController>(GetController());
+	if (!PlayerController || AimInputKeys.IsEmpty())
+	{
+		return WantsToAim();
+	}
+
+	// 전투 상태가 조준을 잠시 중지해도 매핑된 키를 놓았는지는 따로 확인할 수 있다.
+	return AimInputKeys.ContainsByPredicate([PlayerController](const FKey& Key)
+	{
+		return PlayerController->IsInputKeyDown(Key);
+	});
+}
+
 bool AShooterCharacter::IsAiming() const
 {
 	return CombatComponent ? CombatComponent->IsAiming() : false;
@@ -3381,9 +3398,18 @@ void AShooterCharacter::ClientFinishWeaponEquip_Implementation(uint32 Generation
 void AShooterCharacter::ResetWeaponEquipForLifecycle()
 {
 	TGuardValue<bool> PreparingGuard(bPreparingWeaponEquip, true);
-	if (InventoryComponent && HasAuthority()) InventoryComponent->CancelPendingWeaponSwitch();
-	if (HasAuthority()) MulticastCancelWeaponEquip(EquipActionGeneration + 1);
-	else MulticastCancelWeaponEquip_Implementation(EquipActionGeneration);
+	const bool bAuthority = HasAuthority();
+	if (InventoryComponent && bAuthority) InventoryComponent->CancelPendingWeaponSwitch();
+	const uint32 Generation = EquipActionGeneration + (bAuthority ? 1 : 0);
+	// The actor channel is closing on destruction, but local cleanup still runs.
+	if (bAuthority && !IsActorBeingDestroyed())
+	{
+		MulticastCancelWeaponEquip(Generation);
+	}
+	else
+	{
+		MulticastCancelWeaponEquip_Implementation(Generation);
+	}
 }
 
 void AShooterCharacter::MulticastCancelWeaponEquip_Implementation(uint32 Generation)
@@ -4504,16 +4530,19 @@ void AShooterCharacter::PlayFirstPersonMontage(UAnimMontage* Montage)
 
 void AShooterCharacter::PlayFirstPersonMontageForWeapon(UAnimMontage* Montage, EWeaponType WeaponType, bool bUseWeaponSection)
 {
-	if (!Montage || !IsLocallyControlled() || !FirstPersonMesh)
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	if (!Montage || !FirstPersonMesh)
 	{
 		UE_LOG(
 			LogTemp,
 			Warning,
-			TEXT("%s %s PlayFirstPersonMontageForWeapon skipped Montage=%s Local=%d FirstPersonMesh=%s WeaponType=%d"),
+			TEXT("%s %s PlayFirstPersonMontageForWeapon missing configuration Montage=%s FirstPersonMesh=%s WeaponType=%d"),
 			OutlierNet::GetNetPrefix(this),
 			*GetName(),
 			*GetNameSafe(Montage),
-			IsLocallyControlled() ? 1 : 0,
 			*GetNameSafe(FirstPersonMesh),
 			static_cast<int32>(WeaponType));
 		return;
@@ -4595,6 +4624,12 @@ void AShooterCharacter::PlayThirdPersonMontageForWeapon(UAnimMontage* Montage, E
 			const FName SectionName = !SectionOverride.IsNone() ? SectionOverride
 				: (bUseWeaponSection ? ResolveMontageSectionNameForWeapon(WeaponType) : NAME_None);
 			const bool bSectionValid = SectionName != NAME_None && Montage->IsValidSectionName(SectionName);
+			if ((bUseWeaponSection || !SectionOverride.IsNone()) && !bSectionValid)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("%s %s [TPMontage] no valid section Montage=%s Section=%s"),
+					OutlierNet::GetNetPrefix(this), *GetName(), *GetNameSafe(Montage), *SectionName.ToString());
+				return;
+			}
 			OUTLIER_LOG(Shooter,
 				LogTemp,
 				Log,
@@ -4639,17 +4674,6 @@ void AShooterCharacter::PlayThirdPersonMontageForWeapon(UAnimMontage* Montage, E
 					*GetName(),
 					*SectionName.ToString(),
 					ThirdPersonAnimInstance->Montage_GetPosition(Montage));
-			}
-			else if (bUseWeaponSection)
-			{
-				UE_LOG(
-					LogTemp,
-					Warning,
-					TEXT("%s %s [TPMontage] no valid section Montage=%s Section=%s"),
-					OutlierNet::GetNetPrefix(this),
-					*GetName(),
-					*GetNameSafe(Montage),
-					*SectionName.ToString());
 			}
 		}
 		else
@@ -4837,6 +4861,7 @@ void AShooterCharacter::CancelLocalProceduralWeaponSwitch()
 {
 	LocalEquipFire = {};
 	LocalEquipAim = {};
+	if (FirstPersonSwitchVisualPhase == EFirstPersonWeaponSwitchVisualPhase::None) return;
 	FirstPersonSwitchRaiseStartAlpha = FirstPersonSwitchLowerAlpha;
 	FirstPersonSwitchVisualPhase = EFirstPersonWeaponSwitchVisualPhase::Raising;
 	FirstPersonSwitchVisualElapsed = 0.0f;
@@ -5378,7 +5403,7 @@ void AShooterCharacter::ServerSetLeanTarget_Implementation(float NewLeanAlpha)
 
 void AShooterCharacter::ClientPlayFirstPersonActionMontage_Implementation(EShooterMontageAction Action, EWeaponType WeaponType, AWeaponBase* ExpectedWeapon, uint32 EquipGeneration)
 {
-	if (ExpectedWeapon != CurrentWeapon || EquipGeneration != EquipActionGeneration || IsWeaponEquipInputBlocked()) return;
+	if (!IsLocallyControlled() || ExpectedWeapon != CurrentWeapon || EquipGeneration != EquipActionGeneration || IsWeaponEquipInputBlocked()) return;
 	if (Action == EShooterMontageAction::Reload && !IsReloading()) return;
 	if (Action == EShooterMontageAction::Reload && GetActionMontage(EShooterMontageAction::Reload, true) && FirstPersonMesh)
 	{

@@ -432,6 +432,12 @@ bool FPartnerAssistNavigationTest::RunTest(const FString& Parameters)
 	Move->FailFollowPath(0.01, EFlightPathStatus::BudgetExceeded, true);
 	TestTrue(TEXT("Retarget failure retains the existing path"), Move->FollowPath == PreviousPath);
 	TestTrue(TEXT("Retarget failure retains velocity"), Partner->GetCharacterMovement()->Velocity.Size() > 100);
+	Move->FollowRetry.Failures = Move->FollowMaxRetryAttempts;
+	const double LastScheduledRepath = Move->FollowNextRepathAt;
+	Move->UpdateFollowPath(0.3, Goal + FVector(250, 0, 0));
+	TestEqual(TEXT("An open route does not grant an extra search after the retry limit"),
+		Move->FollowNextRepathAt, LastScheduledRepath);
+	TestTrue(TEXT("An exhausted retarget leaves the safe previous route available"), Move->FollowPath == PreviousPath);
 	Move->FollowRetry.Reset();
 	Move->FollowLastFailure = EFlightPathStatus::Success;
 	Move->FollowSearch = FlightPathfinding::BeginSearchWithChecks(Request,
@@ -548,7 +554,7 @@ bool FPartnerAssistNavigationTest::RunTest(const FString& Parameters)
 	Move->FailFollowPath(0.0, EFlightPathStatus::BudgetExceeded);
 	const FFlightPathRequest BudgetRetry = Move->MakeFollowPathRequest(Goal);
 	TestEqual(TEXT("Budget retry changes search ordering"), BudgetRetry.HeuristicScale, 2.0);
-	Move->FollowRetry.Failures = 3;
+	Move->FollowRetry.Failures = Move->FollowMaxRetryAttempts - 1;
 	TestEqual(TEXT("Repeated budget failures keep a valid heuristic"), Move->MakeFollowPathRequest(Goal).HeuristicScale, 2.0);
 	TestEqual(TEXT("Budget retry keeps collision limit"), BudgetRetry.MaxCollisionChecks, 20000);
 	TestTrue(TEXT("Partner reuses symmetric non-start sweeps"), BudgetRetry.bReuseReverseSegmentChecks);

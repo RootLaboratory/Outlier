@@ -16,6 +16,7 @@
 #include "Misc/AutomationTest.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "TimerManager.h"
+#include "UObject/StrongObjectPtr.h"
 #include <limits>
 
 struct FDroneStateLightTestAccess
@@ -86,11 +87,13 @@ struct FDroneStateLightTestAccess
 	static void ReceiveState(AVECDrone& Drone, EEnemyCombatState State)
 	{
 		// 클라이언트가 Actor 상태를 받은 뒤 실행하는 실제 경로를 사용한다.
+		Drone.PreNetReceive();
 		Drone.CombatState = State;
 		Drone.PostNetReceive();
 	}
 	static void ReceivePossession(AVECDrone& Drone, bool bPossessed)
 	{
+		Drone.PreNetReceive();
 		Drone.bIsPossessed = bPossessed;
 		Drone.PostNetReceive();
 	}
@@ -105,6 +108,7 @@ struct FDroneStateLightTestAccess
 	{
 		// 종료 복제가 Health/소유권 복제보다 먼저 도착하는 경계에서도 원래 AI 색을 켜지 않는다.
 		Drone.BeginHackEffect();
+		Drone.PreNetReceive();
 		Drone.EndHackEffect(Reason);
 		Drone.PostNetReceive();
 	}
@@ -125,6 +129,7 @@ struct FDroneStateLightTestAccess
 	}
 	static void SetLease(AVECDrone& Drone, int32 Generation, int32 Lease, EEnemyPoolState State)
 	{
+		Drone.PreNetReceive();
 		Drone.PoolGameplayGeneration = Generation;
 		Drone.PoolLeaseSerial = Lease;
 		Drone.PoolState = State;
@@ -143,6 +148,11 @@ struct FDroneStateLightTestAccess
 
 namespace
 {
+UClass* LoadDroneStunCueClass()
+{
+	return LoadClass<AOutlierStunCueNotify>(nullptr, TEXT("/Game/GameplayCues/GC_Stun.GC_Stun_C"));
+}
+
 struct FDroneStateLightWorld
 {
 	UWorld* World = nullptr;
@@ -210,7 +220,7 @@ bool FDroneStunShakeTest::RunTest(const FString& Parameters)
 	}
 	USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr,
 		TEXT("/Game/Characters/Enemy/VECDrone/Meshes/SKM_Drone_Rifle.SKM_Drone_Rifle"));
-	UClass* CueClass = LoadClass<AOutlierStunCueNotify>(nullptr, TEXT("/Game/GameplayCues/GC_Stun.GC_Stun_C"));
+	UClass* CueClass = LoadDroneStunCueClass();
 	if (!TestNotNull(TEXT("Production drone mesh"), Mesh) || !TestNotNull(TEXT("Production stun cue"), CueClass))
 	{
 		return false;
@@ -310,7 +320,9 @@ bool FDronePoolPresentationResetTest::RunTest(const FString& Parameters)
 		FDroneStateLightTestAccess::ReceiveLocation(*Drone);
 		TestTrue(TEXT("First active movement packet consumes pending lease reset"), FDroneStateLightTestAccess::MovementHistoryIsReset(*Drone));
 		FDroneStateLightTestAccess::DirtyMovement(*Drone);
-		static_cast<AActor*>(Drone)->PostNetReceive();
+		AActor* ReplicatedActor = Drone;
+		ReplicatedActor->PreNetReceive();
+		ReplicatedActor->PostNetReceive();
 		TestFalse(TEXT("Same active lease retains normal movement history"), FDroneStateLightTestAccess::MovementHistoryIsReset(*Drone));
 		FDroneStateLightTestAccess::ReceiveLocation(*Drone);
 		TestFalse(TEXT("Subsequent active movement packets keep normal interpolation"), FDroneStateLightTestAccess::MovementHistoryIsReset(*Drone));
@@ -377,6 +389,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDroneStateLightLifetimeTest,
 
 bool FDroneStateLightLifetimeTest::RunTest(const FString& Parameters)
 {
+	// Keep GAS cue dispatch synchronous within this short-lived test world.
+	const TStrongObjectPtr<UClass> CueClass(LoadDroneStunCueClass());
+	if (!TestNotNull(TEXT("Production stun cue"), CueClass.Get())) return false;
 	FDroneStateLightWorld Fixture;
 	AVECDrone* Drone = Fixture.Spawn();
 	if (!TestNotNull(TEXT("Drone"), Drone))
@@ -422,6 +437,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDroneStateLightPossessionTest,
 
 bool FDroneStateLightPossessionTest::RunTest(const FString& Parameters)
 {
+	const TStrongObjectPtr<UClass> CueClass(LoadDroneStunCueClass());
+	if (!TestNotNull(TEXT("Production stun cue"), CueClass.Get())) return false;
 	FDroneStateLightWorld Fixture;
 	AVECDrone* Drone = Fixture.Spawn();
 	if (!TestNotNull(TEXT("Drone"), Drone))
@@ -539,6 +556,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDroneStateLightConfiguredLifecycleTest,
 bool FDroneStateLightConfiguredLifecycleTest::RunTest(const FString& Parameters)
 {
 	FDroneStateLightWorld Fixture;
+	if (!TestNotNull(TEXT("World"), Fixture.World)) return false;
+	AActor* PriorOwner = Fixture.World->SpawnActor<AActor>();
+	AActor* PriorActor = Fixture.World->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("Previous owner"), PriorOwner)
+		|| !TestNotNull(TEXT("Previously replicated actor"), PriorActor)) return false;
+	PriorActor->SetOwner(PriorOwner);
 	int32 Variant = 0;
 	for (UClass* Class : { AVECDrone::StaticClass(), ASelfDestructDrone::StaticClass() })
 	{
@@ -556,7 +579,12 @@ bool FDroneStateLightConfiguredLifecycleTest::RunTest(const FString& Parameters)
 		Drone->EnterAlert(FVector::ZeroVector);
 		FDroneStateLightTestAccess::SampleAt(*Drone, Settings.PulsePeriod / 2.0f);
 		TestTrue(TEXT("Configured period reaches maximum at half cycle"), FMath::IsNearlyEqual(Light.Intensity, Settings.MaxIntensity));
+		// Actor replication shares its receive snapshot between actors.
+		const AActor* const DroneOwner = Drone->GetOwner();
+		PriorActor->PreNetReceive();
+		PriorActor->PostNetReceive();
 		FDroneStateLightTestAccess::ReceiveState(*Drone, EEnemyCombatState::Combat);
+		TestTrue(TEXT("Combat update preserves the drone's owner"), Drone->GetOwner() == DroneOwner);
 		TestTrue(TEXT("Combat keeps configured color"), Light.GetLightColor().Equals(Settings.LightColor));
 		FDroneStateLightTestAccess::ReceivePossession(*Drone, true);
 		TestTrue(TEXT("Possession uses configured pulse"), FDroneStateLightTestAccess::IsPulsing(*Drone));

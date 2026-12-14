@@ -69,13 +69,13 @@ bool FElevatorShaftChildActorEntranceTest::RunTest(const FString& Parameters)
 	}
 
 	// 실제 BP처럼 시각 메시를 일반 Actor의 Child Actor 안에 넣어 설정 누락을 재현한다.
-	const auto AddBlockingMesh = [](AActor* Owner)
+	const auto AddBlockingMesh = [](AActor* Owner, EComponentMobility::Type Mobility = EComponentMobility::Static)
 	{
 		UStaticMeshComponent* Mesh = NewObject<UStaticMeshComponent>(Owner);
 		Owner->AddInstanceComponent(Mesh);
 		if (Owner->GetRootComponent()) Mesh->SetupAttachment(Owner->GetRootComponent());
 		else Owner->SetRootComponent(Mesh);
-		Mesh->SetMobility(EComponentMobility::Static);
+		Mesh->SetMobility(Mobility);
 		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		Mesh->RegisterComponent();
 		return Mesh;
@@ -88,7 +88,9 @@ bool FElevatorShaftChildActorEntranceTest::RunTest(const FString& Parameters)
 	UStaticMeshComponent* DoorMesh = AddBlockingMesh(DoorVisualActor->GetChildActor());
 	UChildActorComponent* ProtectedBarrier = AddChild(WallComponent->GetChildActor(), ARoomCombatBarrier::StaticClass());
 	if (!TestNotNull(TEXT("Protected barrier exists"), ProtectedBarrier->GetChildActor())) return false;
-	UStaticMeshComponent* BarrierMesh = AddBlockingMesh(ProtectedBarrier->GetChildActor());
+	AActor* ProtectedBarrierActor = ProtectedBarrier->GetChildActor();
+	UStaticMeshComponent* BarrierMesh = AddBlockingMesh(ProtectedBarrierActor, EComponentMobility::Movable);
+	TestEqual(TEXT("Barrier mesh is attached to its movable root"), BarrierMesh->GetAttachParent(), ProtectedBarrierActor->GetRootComponent());
 	WallComponent->GetChildActor()->OnConstruction(WallComponent->GetChildActor()->GetActorTransform());
 	TestTrue(TEXT("Nested visual mesh has no gameplay collision"), VisualMesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
 	TestTrue(TEXT("Nested visual mesh can move with its wall"), VisualMesh->Mobility == EComponentMobility::Movable);

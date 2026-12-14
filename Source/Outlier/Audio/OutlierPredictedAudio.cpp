@@ -98,14 +98,14 @@ bool UOutlierAudioSubsystem::PrepareDeliveredMovementAudio(FOutlierResolvedAudio
 void UOutlierAudioSubsystem::ClearPredictedMovementAudio(AActor* Emitter)
 {
 	// 에셋 로드는 다른 요청과 공유하므로 유지하고, 이 Pawn의 이동음 대기 항목만 제거한다.
-	const auto IsClearedRequest = [Emitter](const FOutlierAudioPlayRequest& Request)
+	const auto IsClearedRequest = [Emitter](const FDeferredAudioRequest& Item)
 	{
-		return Request.MovementAudioEventId != 0 && (!Emitter || Request.EmitterActor == Emitter);
+		return Item.Request.MovementAudioEventId != 0 && (!Emitter || Item.Emitter.Get() == Emitter);
 	};
 	for (auto& Pair : PendingPlaysByType)
-		Pair.Value.RemoveAll([&](const auto& Item) { return IsClearedRequest(Item.Key); });
+		Pair.Value.RemoveAll(IsClearedRequest);
 	for (auto& Pair : PendingSurfaceSelectionsBySound)
-		Pair.Value.RemoveAll([&](const auto& Item) { return IsClearedRequest(Item.Key); });
+		Pair.Value.RemoveAll(IsClearedRequest);
 	for (auto& Pair : PendingResolvedPlaysByType)
 		Pair.Value.RemoveAll([Emitter](const auto& Item)
 		{

@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "GameplayTags/OutlierGameplayTags.h"
 #include "FirstPerson/FirstPersonCharacter.h"
+#include "FirstPerson/FirstPersonInputConfig.h"
 #include "Interaction/InteractableComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
@@ -240,6 +241,9 @@ bool FInteractionNodeEmissivePredictionTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	// 접속 절차가 없는 테스트 월드에서도 입력 소유 클라이언트 조건을 명시한다.
+	Character->InputConfig = LoadObject<UFirstPersonInputConfig>(nullptr,
+		TEXT("/Game/Datas/Input/DA_PartnerInputConfig.DA_PartnerInputConfig"));
+	if (!TestNotNull(TEXT("Locally possessed character has configured input"), Character->InputConfig.Get())) return false;
 	Controller->SetAsLocalPlayerController();
 	Controller->Possess(Character);
 	if (!TestTrue(TEXT("Requester is locally controlled"), Character->IsLocallyControlled()))

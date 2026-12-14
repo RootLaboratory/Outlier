@@ -3468,7 +3468,12 @@ bool FRoomCombatAlliedEnemyTest::RunTest(const FString& Parameters)
 		if (It->IsPoolManaged() && It->GetDefaultRoomTag() == PoolTag) Leased = *It;
 	}
 	if (!TestNotNull(TEXT("Leased Enemy"), Leased)) return false;
-	Leased->CompletePoolSpawnPresentation(Leased->GetPoolGameplayGeneration(), Leased->GetPoolLeaseSerial());
+	if (Leased->GetEnemyPoolState() == EEnemyPoolState::SpawnPresentation)
+	{
+		Leased->CompletePoolSpawnPresentation(Leased->GetPoolGameplayGeneration(), Leased->GetPoolLeaseSerial());
+	}
+	if (!TestEqual(TEXT("The leased ally candidate is active"),
+		Leased->GetEnemyPoolState(), EEnemyPoolState::CombatActive)) return false;
 	Combat->NotifyEnemyDefeated(PoolPreplaced);
 	Leased->SetEnemyPossessed(true);
 	Combat->NotifyEnemyAllied(Leased);

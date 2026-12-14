@@ -497,6 +497,7 @@ private:
 	friend class FOutlierWeaponChargeReleaseTest;
 	void ExpireAttackCharge(uint32 ChargeId);
 	bool CanOwnerChargeAttack() const;
+	bool bReportedMissingWeaponAudioContext = false;
 
 	TWeakObjectPtr<AController> AttackChargeController;
 	double AttackChargeReadyAt = 0.0;

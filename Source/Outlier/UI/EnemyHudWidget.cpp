@@ -20,7 +20,10 @@ void UEnemyHudWidget::InitializeForEnemy(AEnemyBase* InEnemy)
 {
 	ReleaseDamageFeedback();
 	OwningEnemy = InEnemy;
-	BindDamageFeedback();
+	if (IsValid(InEnemy))
+	{
+		BindDamageFeedback();
+	}
 	InitializeHackTimer();
 }
 

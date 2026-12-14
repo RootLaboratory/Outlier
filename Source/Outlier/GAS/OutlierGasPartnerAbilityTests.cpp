@@ -75,7 +75,6 @@ struct FPartnerAbilityTestWorld
 			return false;
 		}
 		Shooter->SetPlayerState(ShooterState);
-		Partner->SetPlayerState(PartnerState);
 		PartnerState->SetShooterCharacter(Shooter);
 		ShooterState->SetAcquiredSuit(true);
 		Controller = World->SpawnActor<APartnerPlayerController>();
@@ -84,9 +83,9 @@ struct FPartnerAbilityTestWorld
 			Shutdown();
 			return false;
 		}
+		Controller->PlayerState = PartnerState;
+		PartnerState->SetOwner(Controller);
 		Controller->Possess(Partner);
-		// The transient controller has no GameMode-created PlayerState of its own.
-		Partner->SetPlayerState(PartnerState);
 		if (!Test.TestTrue(TEXT("Controller possesses native Partner"), Controller->GetPawn() == Partner))
 		{
 			Shutdown();
@@ -274,6 +273,8 @@ bool FOutlierGasEnemyPossessionStunResetTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
+		// Exercise the commit before PlayerState becomes available.
+		Fixture.Controller->SetPlayerState(nullptr);
 		Fixture.Controller->CommitPendingEnemyPossession(Enemy);
 		TestTrue(TEXT("Successful commit transfers control to the Enemy"), Fixture.Controller->GetPawn() == Enemy);
 		TestTrue(TEXT("Successful commit keeps the Enemy possessed"), Enemy->IsEnemyPossessed());
@@ -549,8 +550,15 @@ bool FOutlierGasPartnerAbilityExecutionTest::RunTest(const FString& Parameters)
 
 	const FGameplayTag ShieldAbility = OutlierGameplayTags::Ability::Partner::Shield();
 	const FGameplayTag ShieldCooldown = OutlierGameplayTags::Cooldown::Partner::Shield();
+	AOutlierPlayerState* PartnerState = Fixture.Partner->GetPlayerState<AOutlierPlayerState>();
+	if (!TestNotNull(TEXT("Partner state exists before disconnecting the Shield target"), PartnerState)) return false;
+	AShooterCharacter* ShieldTarget = PartnerState->GetShooterCharacter();
+	PartnerState->SetShooterCharacter(nullptr);
+	Fixture.Partner->SetShooterCharacter(nullptr);
 	AbilitySystem->TryActivatePartnerAbility(ShieldAbility);
-	TestFalse(TEXT("Failed Shield application does not commit cooldown"), AbilitySystem->IsPartnerCooldownActive(ShieldCooldown));
+	TestFalse(TEXT("Shield without a paired target does not commit cooldown"), AbilitySystem->IsPartnerCooldownActive(ShieldCooldown));
+	PartnerState->SetShooterCharacter(ShieldTarget);
+	Fixture.Partner->SetShooterCharacter(ShieldTarget);
 
 	const FActiveGameplayEffectHandle RebootHandle = AbilitySystem->ApplyRebootStateToSelf(5.0f);
 	TestTrue(TEXT("Reboot state applies before activation rejection"), RebootHandle.IsValid());
@@ -828,26 +836,17 @@ bool FPartnerScanVisualTimingTest::RunTest(const FString& Parameters)
 	if (!Fixture.Initialize(*this)) return false;
 	UPartnerSupportComponent* Support = Fixture.Partner->FindComponentByClass<UPartnerSupportComponent>();
 	if (!TestNotNull(TEXT("Partner support exists"), Support)) return false;
-	AOutlierPostProcessVolume* Volume = Fixture.World->SpawnActor<AOutlierPostProcessVolume>();
+	UClass* VolumeClass = LoadClass<AOutlierPostProcessVolume>(nullptr,
+		TEXT("/Game/Blueprints/PostProcess/BP_OutlierPostProcessVolume.BP_OutlierPostProcessVolume_C"));
+	if (!TestNotNull(TEXT("Authored post-process volume class exists"), VolumeClass)) return false;
+	AOutlierPostProcessVolume* Volume = Fixture.World->SpawnActor<AOutlierPostProcessVolume>(VolumeClass);
 	UMaterialParameterCollection* Collection = LoadObject<UMaterialParameterCollection>(nullptr,
 		TEXT("/Game/Material/MaterialParameterData/MPC_Scan.MPC_Scan"));
-	UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr,
-		TEXT("/Game/Material/PostProcess/MI_OT.MI_OT"));
 	if (!TestNotNull(TEXT("Scan volume exists"), Volume)
-		|| !TestNotNull(TEXT("Scan MPC exists"), Collection)
-		|| !TestNotNull(TEXT("Scan material exists"), Material)) return false;
-	// Configure the native volume as the level BP does, without modifying any saved asset.
-	auto* CollectionProperty = FindFProperty<FObjectProperty>(Volume->GetClass(), TEXT("ScanParameterCollection"));
-	auto* MaterialsProperty = FindFProperty<FMapProperty>(Volume->GetClass(), TEXT("PostProcessMaterials"));
-	if (!TestNotNull(TEXT("Scan collection binding exists"), CollectionProperty)
-		|| !TestNotNull(TEXT("Material bindings exist"), MaterialsProperty)) return false;
-	CollectionProperty->SetObjectPropertyValue_InContainer(Volume, Collection);
-	UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Material, Volume);
-	MaterialsProperty->ContainerPtrToValuePtr<TMap<EOutlierPostProcessMaterialType, TObjectPtr<UMaterialInterface>>>(Volume)
-		->Add(EOutlierPostProcessMaterialType::Scan, MID);
-	Volume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(0.0f, MID));
+		|| !TestNotNull(TEXT("Scan MPC exists"), Collection)) return false;
+	// Initialize the authored volume's runtime materials without starting the other fixture actors.
+	Volume->DispatchBeginPlay();
 	UMaterialPostProcessSubsystem* PostProcess = Fixture.World->GetSubsystem<UMaterialPostProcessSubsystem>();
-	PostProcess->RegisterPostProcessVolume(Volume);
 	UOutlierStencilSubsystem* Stencils = Fixture.World->GetSubsystem<UOutlierStencilSubsystem>();
 
 	const auto StartScan = [&](float VisualRange, float DetectionRange = 1000.0f, float DetectionDuration = 3.0f)

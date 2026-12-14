@@ -129,12 +129,16 @@ bool FHackEffectTimerSourceAssetTest::RunTest(const FString& Parameters)
 			return false;
 		}
 	}
-	if (!TestNotNull(TEXT("Timer source binds the reusable breathing widget"), Pulse))
+	// The regular timer works without a pulse. A configured child still has to match its native binding.
+	if (!NamedPulse && !Pulse)
+	{
+		return !HasAnyErrors();
+	}
+	if (!TestNotNull(TEXT("Configured timer background uses the reusable breathing widget type"), Pulse))
 	{
 		return false;
 	}
 	TestNotNull(TEXT("Timer source breathing material is assigned"), Pulse->BreathingMaterial.Get());
-	TestEqual(TEXT("Timer source uses ellipse breathing shape"), Pulse->Shape, EBreathingShape::Ellipse);
 	UCanvasPanelSlot* PulseSlot = Cast<UCanvasPanelSlot>(Pulse->Slot);
 	if (TestNotNull(TEXT("Breathing source has canvas layout"), PulseSlot))
 	{

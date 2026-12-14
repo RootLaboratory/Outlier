@@ -460,6 +460,11 @@ bool DumpSettledFraming(FAutomationTestBase& Test, EWeaponType WeaponType, bool 
 	Controller->SetAsLocalPlayerController();
 	Controller->SetControlRotation(FRotator::ZeroRotator);
 	Shooter->GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+	const bool bSuit = WeaponType == EWeaponType::Rifle;
+	if (bSuit && !Test.TestTrue(TEXT("Rifle framing uses the authored Suit presentation"), Shooter->SetSuitPresentation(true)))
+	{
+		return false;
+	}
 	USkeletalMeshComponent* Arms = Shooter->GetFirstPersonMesh();
 	if (Arms && !Arms->GetAnimInstance())
 	{
@@ -505,13 +510,14 @@ bool DumpSettledFraming(FAutomationTestBase& Test, EWeaponType WeaponType, bool 
 	}
 	const FName GripSocket = Weapon->GetLeftHandIKSocketName();
 	OutJson = FString::Printf(
-		TEXT("{\"weapon\":\"%s\",\"proceduralOff\":%s,")
+		TEXT("{\"weapon\":\"%s\",\"outfit\":\"%s\",\"proceduralOff\":%s,")
 		TEXT("\"cameraInArms\":%s,\"cameraFov\":%.3f,\"firstPersonFov\":%.3f,\"firstPersonFovEnabled\":%s,\"aspectRatio\":%.4f,")
 		TEXT("\"armsWorld\":%s,\"weaponMeshInArms\":%s,\"weaponAttachSocket\":\"%s\",\"weaponAttachBone\":\"%s\",")
 		TEXT("\"weaponLocalBoundsOrigin\":[%.3f,%.3f,%.3f],\"weaponLocalBoundsExtent\":[%.3f,%.3f,%.3f],")
 		TEXT("\"gripSocketInArms\":%s,\"hipPoseLoc\":[%.4f,%.4f,%.4f],\"hipPoseRot\":[%.4f,%.4f,%.4f],")
 		TEXT("\"bones\":{%s}}"),
-		WeaponType == EWeaponType::Pistol ? TEXT("Pistol") : TEXT("Rifle"), bProceduralOff ? TEXT("true") : TEXT("false"),
+		WeaponType == EWeaponType::Pistol ? TEXT("Pistol") : TEXT("Rifle"), bSuit ? TEXT("Suit") : TEXT("Workwear"),
+		bProceduralOff ? TEXT("true") : TEXT("false"),
 		*TransformJson(ToArms(Camera->GetComponentTransform())), Camera->FieldOfView, Camera->FirstPersonFieldOfView,
 		Camera->bEnableFirstPersonFieldOfView ? TEXT("true") : TEXT("false"), Camera->AspectRatio,
 		*TransformJson(ArmsWorld), *TransformJson(ToArms(WeaponMesh->GetComponentTransform())),

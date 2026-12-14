@@ -22,6 +22,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "ReferenceSkeleton.h"
 #include "GameplayTags/OutlierGameplayTags.h"
+#include "FirstPerson/FirstPersonPlayerController.h"
 
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -39,6 +40,7 @@
 #include "EnvironmentQuery/EnvQueryTypes.h"
 #include "EnvironmentQuery/Items/EnvQueryItemType_Point.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
@@ -46,6 +48,7 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "OutlierPlayerState.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISense_Hearing.h"
@@ -226,6 +229,7 @@ struct FEnemySearchIntegrationWorld
 
 		GameInstance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(GameInstance);
+		GameInstance->OnWorldChanged(nullptr, World);
 		GameInstance->Init();
 		// 임시 Game 월드는 AI System을 기본 생성하지 않는다. 실제 EQS Manager를 준비한 뒤 액터를 초기화한다.
 		World->CreateAISystem();
@@ -2359,7 +2363,12 @@ bool PrepareReusedPoolCombat(FEnemyCombatIntegrationWorld& Fixture, bool bKeepAu
 	if (!Fixture.Test.TestNotNull(TEXT("First real pooled lease"), First)) return false;
 	First->SetPoolPresentationAutoCompleteForTesting(false);
 	const int32 OldSerial = First->GetPoolLeaseSerial();
-	First->CompletePoolSpawnPresentation(Lease.GameplayGeneration, OldSerial);
+	if (First->GetEnemyPoolState() == EEnemyPoolState::SpawnPresentation)
+	{
+		First->CompletePoolSpawnPresentation(Lease.GameplayGeneration, OldSerial);
+	}
+	if (!Fixture.Test.TestEqual(TEXT("First lease reaches combat before death presentation"),
+		First->GetEnemyPoolState(), EEnemyPoolState::CombatActive)) return false;
 	First->SimulateDeathPresentationForPoolTesting();
 	if (!Fixture.Test.TestTrue(TEXT("First lease returns after disabling its capsule"), Pool->ReturnEnemy(First, Lease.GameplayGeneration, OldSerial))) return false;
 	++Lease.GameplayGeneration;
@@ -2374,9 +2383,9 @@ bool PrepareReusedPoolCombat(FEnemyCombatIntegrationWorld& Fixture, bool bKeepAu
 	Fixture.Controller = Cast<AEnemyAIController>(Fixture.Enemy->GetController());
 	if (!Fixture.Test.TestNotNull(TEXT("Reused StateTree"), Fixture.Tree)
 		|| !Fixture.Test.TestNotNull(TEXT("Reused AI controller"), Fixture.Controller)) return false;
-	if (!bKeepAutomaticStart) Fixture.Tree->StopLogic(TEXT("Set up deterministic sight before running the actual pooled tree"));
 	Fixture.Controller->SetEnemyPerceptionEnabled(false);
 	Fixture.Enemy->EnterCombatFromRoom(Fixture.Target->GetActorLocation(), false);
+	if (!bKeepAutomaticStart) Fixture.Tree->StopLogic(TEXT("Set up deterministic sight before running the actual pooled tree"));
 	Fixture.SetSight(true);
 	Fixture.Test.TestTrue(TEXT("Reused capsule collision restored before StateTree charge"), Fixture.Enemy->GetActorEnableCollision() && Fixture.Enemy->GetCapsuleComponent()->IsQueryCollisionEnabled());
 	Fixture.Test.AddInfo(FString::Printf(TEXT("[PooledCombat] Generation=%d Lease=%d Pool=%d CapsuleCollision=%d"),
@@ -2513,8 +2522,23 @@ bool CheckOrbitHold(FEnemyCombatIntegrationWorld& Fixture)
 	}
 	const float HeldTime = Fixture.World->GetTimeSeconds() - EnterTime + Elapsed;
 	Fixture.Test.TestTrue(TEXT("Hold does not drift"), bStopped);
-	Fixture.Test.TestTrue(TEXT("Hold completes at its selected duration"),
-		!Fixture.Data<FEnemyStationaryFireTask>() && FMath::Abs(HeldTime - Duration) <= Fixture.Step * 3);
+	Fixture.Test.TestNull(TEXT("The stationary task releases the orbit branch"), Fixture.Data<FEnemyStationaryFireTask>());
+	const auto* RecoveryFlight = Fixture.Data<FEnemyFlyToLocationTask>();
+	if (RecoveryFlight && RecoveryFlight->bRecoveryReposition)
+	{
+		Fixture.Test.TestTrue(TEXT("Recovery takes over before the hold expires"),
+			HeldTime <= Duration + Fixture.Step * 3);
+		Fixture.Test.TestEqual(TEXT("Recovery retains the same target"),
+			RecoveryFlight->RecoveryRepositionTarget.Get(), static_cast<AActor*>(Fixture.Target));
+		Fixture.Test.TestTrue(TEXT("Recovery handoff uses the active attack recovery"),
+			Fixture.Enemy->GetAttackPhase() == EEnemyAttackPhase::Recover
+			&& Fixture.Enemy->GetTargetAttackRecoveryRemaining() > 0.0f);
+	}
+	else
+	{
+		Fixture.Test.TestTrue(TEXT("Uninterrupted hold completes at its selected duration"),
+			FMath::Abs(HeldTime - Duration) <= Fixture.Step * 3);
+	}
 	Fixture.Test.TestTrue(TEXT("Parallel fire cycle actually fires during the orbit/hold sequence"), Fixture.bSawFiring);
 	return Fixture.WaitForTask<FEnemyFlyToLocationTask>();
 }
@@ -4352,7 +4376,12 @@ bool CheckPooledHitException(FEnemyRoomCombatIntegrationWorld& Fixture)
 	if (!Test.TestNotNull(TEXT("First hit-response lease"), Fixture.Enemy)) return false;
 	Fixture.Enemy->SetPoolPresentationAutoCompleteForTesting(false);
 	const int32 OldLease = Fixture.Enemy->GetPoolLeaseSerial();
-	Fixture.Enemy->CompletePoolSpawnPresentation(Lease.GameplayGeneration, OldLease);
+	if (Fixture.Enemy->GetEnemyPoolState() == EEnemyPoolState::SpawnPresentation)
+	{
+		Fixture.Enemy->CompletePoolSpawnPresentation(Lease.GameplayGeneration, OldLease);
+	}
+	if (!Test.TestEqual(TEXT("First lease reaches combat before hit response"),
+		Fixture.Enemy->GetEnemyPoolState(), EEnemyPoolState::CombatActive)) return false;
 	Fixture.Controller = CastChecked<AEnemyAIController>(Fixture.Enemy->GetController());
 	Fixture.Tree = CastChecked<UEnemyStateTreeComponent>(Fixture.Enemy->GetStateTreeComponent());
 	Fixture.Controller->SetEnemyPerceptionEnabled(false);
@@ -4388,7 +4417,10 @@ bool CheckHitUpperStateHandoff(FEnemyRoomCombatIntegrationWorld& Fixture, const 
 	}
 	else if (Parameters.EndsWith(TEXT("Possession")))
 	{
-		APlayerController* Player = Fixture.World->SpawnActor<APlayerController>();
+		AGameModeBase* GameMode = Fixture.World->GetAuthGameMode();
+		if (!Test.TestNotNull(TEXT("Authority game mode for possession"), GameMode)) return false;
+		GameMode->PlayerStateClass = AOutlierPlayerState::StaticClass();
+		APlayerController* Player = Fixture.World->SpawnActor<AFirstPersonPlayerController>();
 		if (!Test.TestNotNull(TEXT("Player controller for real possession"), Player)) return false;
 		Player->Possess(Fixture.Enemy);
 		if (!Test.TestTrue(TEXT("Real possession suppresses enemy AI"), Fixture.Enemy->IsEnemyPossessed())) return false;

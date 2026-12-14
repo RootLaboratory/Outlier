@@ -88,8 +88,10 @@ bool FOutlierDirectPairTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("No starts fails instead of spawning at world origin"),
 		Mode->ResolveDirectPairTestSpawns(ShooterSpawn, PartnerSpawn));
 	APresetPlayerStart* Preset = World->SpawnActor<APresetPlayerStart>();
-	APlayerStart* Shooter = World->SpawnActor<APlayerStart>();
-	APlayerStart* Partner = World->SpawnActor<APlayerStart>();
+	APlayerStart* Shooter = World->SpawnActor<APlayerStart>(
+		FVector(1000.0, 2000.0, 300.0), FRotator::ZeroRotator);
+	APlayerStart* Partner = World->SpawnActor<APlayerStart>(
+		FVector(1500.0, 2000.0, 350.0), FRotator(0.0, 90.0, 0.0));
 	if (!TestNotNull(TEXT("Preset"), Preset) || !TestNotNull(TEXT("Shooter start"), Shooter)
 		|| !TestNotNull(TEXT("Partner start"), Partner)) return false;
 	Preset->PlayerStartTag = TEXT("Shooter");
@@ -97,9 +99,6 @@ bool FOutlierDirectPairTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Preset start cannot satisfy the ordinary Shooter start"),
 		Mode->ResolveDirectPairTestSpawns(ShooterSpawn, PartnerSpawn));
 	Shooter->PlayerStartTag = TEXT("Shooter");
-	Shooter->SetActorLocation(FVector(1000.0, 2000.0, 300.0));
-	Partner->SetActorLocation(FVector(1500.0, 2000.0, 350.0));
-	Partner->SetActorRotation(FRotator(0.0, 90.0, 0.0));
 	TestTrue(TEXT("Unique role tags resolve"), Mode->ResolveDirectPairTestSpawns(ShooterSpawn, PartnerSpawn));
 	TestTrue(TEXT("Shooter transform is preserved"), ShooterSpawn.Equals(Shooter->GetActorTransform()));
 	TestTrue(TEXT("Partner transform is preserved"), PartnerSpawn.Equals(Partner->GetActorTransform()));

@@ -31,6 +31,7 @@ bool FRoomVolumeStreamingOverlapTest::RunTest(const FString& Parameters)
 	World->InitializeActorsForPlay(FURL());
 	const auto Cleanup = [World]()
 	{
+		World->EndPlay(EEndPlayReason::Quit);
 		World->DestroyWorld(false);
 		GEngine->DestroyWorldContext(World);
 		World->RemoveFromRoot();

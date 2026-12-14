@@ -74,8 +74,8 @@ bool FOutlierMovementAudioPredictionTest::RunTest(const FString& Parameters)
 	FOutlierAudioPlayRequest PendingRequest;
 	PendingRequest.EmitterActor = Pawn;
 	PendingRequest.MovementAudioEventId = 24;
-	Audio->PendingPlaysByType.FindOrAdd({}).Emplace(PendingRequest, FOutlierAudioExecutionPolicy{});
-	Audio->PendingPlaysByType.FindOrAdd({}).Emplace(FOutlierAudioPlayRequest{}, FOutlierAudioExecutionPolicy{});
+	Audio->PendingPlaysByType.FindOrAdd({}).Emplace(PendingRequest, FOutlierAudioExecutionPolicy{}, World);
+	Audio->PendingPlaysByType.FindOrAdd({}).Emplace(FOutlierAudioPlayRequest{}, FOutlierAudioExecutionPolicy{}, World);
 	Audio->PendingResolvedPlaysByType.FindOrAdd({}).Emplace(Server, World);
 	UOutlierAudioSubsystem::FPendingPlay PendingSound;
 	PendingSound.MovementAudioEmitter = Pawn;

@@ -135,6 +135,7 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void TickComponent(float DeltaTime,ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	void TryReload();
+	bool IsAutoReloadRequestActive() const { return (ActiveReloadRequest & ServerAutoReloadBit) != 0; }
 	void HandleServerReloadRequest(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration);
 	bool RouteReloadFireInput(uint32 InputSequence, EReloadFireInput Input);
 	void HandleReloadFireInput(AWeaponBase* Weapon, uint32 RequestId, uint32 EquipGeneration,

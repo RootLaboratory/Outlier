@@ -100,6 +100,7 @@ bool FShooterEquipFireTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
+		if (!TestTrue(TEXT("Equip fixture applies Suit presentation"), Fixture.Shooter->SetSuitPresentation(true))) return false;
 		Fixture.Inventory = Fixture.Shooter->GetInventoryComponent();
 		Fixture.Inventory->BeginPlay();
 		Fixture.Shooter->FirstPersonSwitchLowerDuration = 0.10f;

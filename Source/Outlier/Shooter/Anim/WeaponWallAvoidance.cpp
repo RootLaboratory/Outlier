@@ -6,11 +6,13 @@
 
 namespace
 {
-	bool HasLeanPathObstruction(UWorld& World, const FVector& Start, const FVector& End,
-		FCollisionQueryParams Params)
+	constexpr float ClearanceRayRadius = 0.1f;
+
+	bool HasWallPathObstruction(UWorld& World, const FVector& Start, const FVector& End,
+		float Radius, FCollisionQueryParams Params)
 	{
 		Params.bFindInitialOverlaps = true;
-		const FCollisionShape Shape = FCollisionShape::MakeSphere(0.1f);
+		const FCollisionShape Shape = FCollisionShape::MakeSphere(Radius);
 		for (const ECollisionChannel Channel : { ECC_Visibility, ECC_PhysicsBody })
 		{
 			FHitResult Hit;
@@ -32,7 +34,7 @@ namespace
 void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, const AActor* Weapon,
 	const FVector& DetectionOrigin, const FRotator& AimRotation,
 	float DeltaSeconds, const FWeaponValues* WeaponValues, float ActionAlpha,
-	const FWeaponWallLeanProbe& LeanProbe)
+	const FWeaponWallClearanceProbe& ClearanceProbe)
 {
 	WallTargetAlpha = 0.0f;
 	WallUpTargetAlpha = 0.0f;
@@ -93,19 +95,27 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		Params.AddIgnoredActor(Weapon);
 	}
 
-	bool bLeanPathClear = false;
-	bool bLeanMuzzleBlocked = false;
-	if (LeanProbe.bValid)
+	const bool bValidClearance = ClearanceProbe.bValid && !ClearanceProbe.View.ContainsNaN()
+		&& !ClearanceProbe.Muzzle.ContainsNaN() && ClearanceProbe.MuzzleForward.IsNormalized();
+	const auto IsViewPathBlocked = [&]()
 	{
-		// Lean 시점과 회피 전 총구를 먼저 검사한다. 둘 다 열렸을 때만 옆벽 회피를 푼다.
-		bLeanMuzzleBlocked = HasLeanPathObstruction(*World, LeanProbe.View, LeanProbe.Muzzle, Params)
-			|| HasLeanPathObstruction(*World, LeanProbe.Muzzle,
-				LeanProbe.Muzzle + LeanProbe.MuzzleForward * FMath::Max(MuzzleBlockTraceDistance, 0.1f), Params);
-		bLeanPathClear = !bLeanMuzzleBlocked && !HasLeanPathObstruction(*World, LeanProbe.View,
-			LeanProbe.View + Forward * FMath::Max(TraceDistance, 0.1f), Params);
-	}
+		return HasWallPathObstruction(*World, ClearanceProbe.View,
+			ClearanceProbe.View + Forward * FMath::Max(TraceDistance, ClearanceRayRadius), ClearanceRayRadius, Params);
+	};
+	const bool bMuzzlePathBlocked = bValidClearance
+		&& (HasWallPathObstruction(*World, ClearanceProbe.View, ClearanceProbe.Muzzle, ClearanceRayRadius, Params)
+			|| HasWallPathObstruction(*World, ClearanceProbe.Muzzle,
+				ClearanceProbe.Muzzle + ClearanceProbe.MuzzleForward * FMath::Max(MuzzleBlockTraceDistance, ClearanceRayRadius),
+				ClearanceRayRadius, Params));
+	// 기존 좌우 Lean 해제는 시점과 총구 경로만 사용한다. 총열 반경은 아래 상하 해제에만 사용한다.
+	const bool bLeanPathClear = bValidClearance && ClearanceProbe.bLeaning && !bMuzzlePathBlocked && !IsViewPathBlocked();
+	const float ClearanceBarrelLength = FMath::Max(WeaponValues->WallBarrelBlockLength, 0.0f);
+	const float ClearanceBarrelRadius = FMath::Max(WeaponValues->WallBarrelBlockTraceRadius, ClearanceRayRadius);
+	const bool bBarrelPathBlocked = bValidClearance && !bMuzzlePathBlocked && ClearanceBarrelLength > 0.0f
+		&& HasWallPathObstruction(*World, ClearanceProbe.Muzzle,
+			ClearanceProbe.Muzzle - ClearanceProbe.MuzzleForward * ClearanceBarrelLength, ClearanceBarrelRadius, Params);
 
-	const FVector Start = bLeanPathClear ? LeanProbe.View : DetectionOrigin;
+	const FVector Start = bLeanPathClear ? ClearanceProbe.View : DetectionOrigin;
 	if (bLeanPathClear)
 	{
 		WallMuzzleBlockReleaseHoldTimer = 0.0f;
@@ -159,12 +169,19 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 	};
 
 	// 열린 모서리에서 넓은 좌우·중앙 스윕을 다시 사용하면 옆벽이 자세를 되살린다.
-	// 위아래 검사는 Lean 위치로 옮기고 수직 경계의 반응을 남긴다.
+	// 위아래 검사는 Lean 위치로 옮긴 뒤 실제 총열 공간까지 열려 있는지 확인한다.
 	const FWallProbeResult CenterProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart);
-	const FWallProbeResult UpperProbe = SweepWallProbe(BaseTraceStart + Up * VerticalProbeOffset, bLeanPathClear);
-	const FWallProbeResult LowerProbe = SweepWallProbe(BaseTraceStart - Up * VerticalProbeOffset, bLeanPathClear);
+	FWallProbeResult UpperProbe = SweepWallProbe(BaseTraceStart + Up * VerticalProbeOffset, bLeanPathClear);
+	FWallProbeResult LowerProbe = SweepWallProbe(BaseTraceStart - Up * VerticalProbeOffset, bLeanPathClear);
 	const FWallProbeResult RightProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart + Right * SideProbeOffset);
 	const FWallProbeResult LeftProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart - Right * SideProbeOffset);
+	// 보조 감지를 합성 전에 비워야 Ceiling, TopEdge, 근접 단계와 상하 포즈가 함께 복귀한다.
+	if (bValidClearance && (UpperProbe.bHit || LowerProbe.bHit) && !bMuzzlePathBlocked && !bBarrelPathBlocked
+		&& (ClearanceProbe.bLeaning ? bLeanPathClear : !IsViewPathBlocked()))
+	{
+		UpperProbe = {};
+		LowerProbe = {};
+	}
 
 	// ── 3. 경계 판정 ─────────────────────────────────────────────────────
 	// TopEdge: 아래 프로브만 벽을 봄(벽 위 모서리 너머를 조준)
@@ -295,9 +312,9 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		? FMath::Max(GetHardStopAlphaFromDistance(BarrelDistanceToMuzzle), BarrelBlockProbe.Alpha * 0.5f)
 		: 0.0f;
 	WallHardStopTargetAlpha = FMath::Max(MuzzleHardStopAlpha, BarrelHardStopAlpha);
-	if (bLeanMuzzleBlocked && WallMuzzleBlockTargetAlpha <= KINDA_SMALL_NUMBER)
+	if ((bMuzzlePathBlocked || bBarrelPathBlocked) && WallMuzzleBlockTargetAlpha <= KINDA_SMALL_NUMBER)
 	{
-		// 기본 프로브가 놓친 총구 차폐도 기존 근접 회피와 서버 사격 경로에 전달한다.
+		// 기존 프로브가 놓친 회피 전 총구·총열 차폐도 근접 회피와 서버 사격에 반영한다.
 		WallMuzzleBlockTargetAlpha = 1.0f;
 	}
 
@@ -800,14 +817,14 @@ bool FWeaponWallAvoidanceSnapshot::Reconcile(UWorld* World, const AActor* Shoote
 		{
 			const float MissingStep = float(FMath::Min(FrameStart - ReplayedUntil, 1.0 / 30.0));
 			Corrected.Update(World, Shooter, CurrentWeapon, Frame.DetectionOrigin, Frame.AimRotation,
-				MissingStep, &Values, 0.0f, Frame.LeanProbe);
+				MissingStep, &Values, 0.0f, Frame.ClearanceProbe);
 			Corrected.UpdateAim(Frame.bAiming, MissingStep, Values);
 			ReplayedUntil += MissingStep;
 		}
 		const float ReplaySeconds = FMath::Clamp(float(Frame.ServerTime - FMath::Max(FrameStart, ReplayedUntil)), 0.0f, Frame.DeltaSeconds);
 		// 입력 시각은 재생하지만 충돌은 현재 클라이언트 월드다. 과거 서버 월드의 복원이 아니다.
 		Corrected.Update(World, Shooter, CurrentWeapon, Frame.DetectionOrigin, Frame.AimRotation,
-			ReplaySeconds, &Values, 0.0f, Frame.LeanProbe);
+			ReplaySeconds, &Values, 0.0f, Frame.ClearanceProbe);
 		Corrected.UpdateAim(Frame.bAiming, ReplaySeconds, Values);
 		ReplayedUntil = Frame.ServerTime;
 	}

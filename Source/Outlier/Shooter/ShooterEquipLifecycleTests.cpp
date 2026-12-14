@@ -106,6 +106,7 @@ bool FShooterEquipLifecycleTest::RunTest(const FString& Parameters)
 	ARangedWeaponBase* Pistol = World->SpawnActor<ARangedWeaponBase>(PistolClass, Spawn);
 	ARangedWeaponBase* Rifle = World->SpawnActor<ARangedWeaponBase>(RifleClass, Spawn);
 	if (!Shooter || !Pistol || !Rifle) return false;
+	if (!TestTrue(TEXT("Equip fixture applies Suit presentation"), Shooter->SetSuitPresentation(true))) return false;
 	auto* Inventory = Shooter->GetInventoryComponent();
 	auto* Combat = Shooter->CombatComponent.Get();
 	auto* Movement = CastChecked<UShooterCharacterMovementComponent>(Shooter->GetCharacterMovement());
@@ -188,12 +189,15 @@ bool FShooterEquipLifecycleTest::RunTest(const FString& Parameters)
 	{
 		ARangedWeaponBase* Pickup = World->SpawnActor<ARangedWeaponBase>(PistolClass, Spawn);
 		const uint32 AimRequest = Shooter->BeginWeaponPickupInput(Pickup);
+		if (!TestTrue(TEXT("Idle fixture issues a pickup request"), AimRequest != 0)) return false;
 		if (bServerFirst)
 		{
 			Shooter->HandleAimPressed();
 			TestFalse(TEXT("Aim before acceptance waits for the requested pickup"), Combat->IsAiming());
 		}
 		Inventory->HandleEquipWeapon(Pickup, AimRequest);
+		if (!TestEqual(TEXT("Accepted pickup replaces the current weapon"), Shooter->GetCurrentWeapon(),
+			static_cast<AWeaponBase*>(Pickup))) return false;
 		TestEqual(TEXT("Pickup accepts the pending local Aim request"), Shooter->LocalEquipAim.Request, AimRequest);
 		const uint32 ActiveGeneration = Shooter->GetEquipActionGeneration();
 		Shooter->ClientFinishWeaponEquip_Implementation(ActiveGeneration - 1);

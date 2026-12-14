@@ -17,6 +17,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EnvironmentQuery/EnvQueryManager.h"
+#include "FirstPerson/FirstPersonPlayerController.h"
 #include "FirstPerson/PlayerRelocationEQS.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "UObject/StrongObjectPtr.h"
@@ -79,6 +80,7 @@ struct FScopedSuitInteractionTestWorld
 		WorldContext.SetCurrentWorld(World);
 		Instance = NewObject<UGameInstance>(GEngine);
 		World->SetGameInstance(Instance);
+		Instance->OnWorldChanged(nullptr, World);
 		Instance->Init();
 		World->CreateAISystem();
 		if (!Test.TestTrue(TEXT("Transient Suit world creates an authority game mode"), World->SetGameMode(FURL())))
@@ -1042,13 +1044,18 @@ bool FOutlierProceduralEquipReferenceOrderTest::RunTest(const FString& Parameter
 		TEXT("/Game/Blueprints/Shooter/BP_ShooterCharacter.BP_ShooterCharacter_C"));
 	if (!TestNotNull(TEXT("Shooter BP exists"), ShooterClass)) { return false; }
 	AShooterCharacter* Shooter = TestWorld.World->SpawnActor<AShooterCharacter>(ShooterClass);
-	APlayerController* Controller = TestWorld.World->SpawnActor<APlayerController>();
+	APlayerController* Controller = TestWorld.World->SpawnActor<AFirstPersonPlayerController>();
+	FActorSpawnParameters StateSpawn;
+	StateSpawn.Owner = Controller;
+	AOutlierPlayerState* PlayerState = TestWorld.World->SpawnActor<AOutlierPlayerState>(StateSpawn);
 	ASuitInteractionTestRifle* Previous = TestWorld.World->SpawnActor<ASuitInteractionTestRifle>();
 	ASuitInteractionTestRifle* Granted = TestWorld.World->SpawnActor<ASuitInteractionTestRifle>();
 	ASuitInteractionTestRifle* Other = TestWorld.World->SpawnActor<ASuitInteractionTestRifle>();
 	if (!TestNotNull(TEXT("Shooter"), Shooter) || !TestNotNull(TEXT("Controller"), Controller)
+		|| !TestNotNull(TEXT("PlayerState"), PlayerState)
 		|| !TestNotNull(TEXT("Previous weapon"), Previous) || !TestNotNull(TEXT("Granted weapon"), Granted)
 		|| !TestNotNull(TEXT("Other weapon"), Other)) { return false; }
+	Controller->SetPlayerState(PlayerState);
 	Controller->Possess(Shooter);
 	Controller->SetAsLocalPlayerController();
 	if (!TestTrue(TEXT("Fixture is locally controlled"), Shooter->IsLocallyControlled())) { return false; }

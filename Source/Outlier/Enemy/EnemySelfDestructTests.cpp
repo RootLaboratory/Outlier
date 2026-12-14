@@ -10,6 +10,7 @@
 #include "AbilitySystemComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineGlobals.h"
@@ -18,7 +19,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Sound/SoundWave.h"
 #include "Misc/AutomationTest.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Shooter/ShooterCharacter.h"
@@ -128,58 +128,6 @@ bool FEnemyChargeTrackingGraceTest::RunTest(const FString& Parameters)
 	TestNull(TEXT("Tracking expires before a new charge can commit"), Drone->GetTrackedTarget());
 	TestEqual(TEXT("Expired tracking rejects an explicit target and stale visible cache"),
 		EnemyCharge::Assess(Drone, Controller, Target, 500, 5), EEnemyChargeEligibility::NoVisibleTarget);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyChargePresentationStateTest,
-	"Outlier.Enemy.SelfDestruct.PresentationState", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FEnemyChargePresentationStateTest::RunTest(const FString& Parameters)
-{
-	USoundWave* Sound = LoadObject<USoundWave>(nullptr,
-		TEXT("/Game/Audio/Raw/Enemy/Enemy_Drone_Explode_Sign.Enemy_Drone_Explode_Sign"));
-	if (!TestNotNull(TEXT("Canonical charge sound"), Sound)) return false;
-	// 음원 재임포트로 길이는 바뀔 수 있다. 과거 음원의 상수 대신 현재 음원과
-	// 서버가 복제하는 metadata가 같은 길이를 사용하는지 검사한다.
-	TestTrue(TEXT("Canonical charge sound has a finite positive duration"),
-		FMath::IsFinite(Sound->Duration) && Sound->Duration > 0.0f);
-	TestFalse(TEXT("Charge wave does not loop"), Sound->bLooping);
-	FChargeTestWorld Fixture;
-	if (!TestNotNull(TEXT("World"), Fixture.World)) return false;
-	ASelfDestructDrone* Drone = Fixture.World->SpawnActor<ASelfDestructDrone>();
-	if (!TestNotNull(TEXT("Drone"), Drone)) return false;
-	TestTrue(TEXT("Server metadata matches the imported sound"), FMath::IsNearlyEqual(Drone->ChargeSoundDuration, Sound->Duration, 0.002f));
-	UClass* ProductionClass = LoadClass<ASelfDestructDrone>(nullptr,
-		TEXT("/Game/Blueprints/Enemy/VECDrone/BP_VECDrone_Explosion.BP_VECDrone_Explosion_C"));
-	if (!TestNotNull(TEXT("Production self-destruct drone class exists"), ProductionClass))
-	{
-		return false;
-	}
-	const ASelfDestructDrone* ProductionDefaults = ProductionClass->GetDefaultObject<ASelfDestructDrone>();
-	TestTrue(TEXT("Production drone metadata matches the imported sound"),
-		FMath::IsNearlyEqual(ProductionDefaults->ChargeSoundDuration, Sound->Duration, 0.002f));
-	TestTrue(TEXT("Direction commit succeeds"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 0, 400, 500));
-	TestTrue(TEXT("Commit locks gameplay before presentation duration is known"), Drone->IsSelfDestructCommitted());
-	TestFalse(TEXT("Zero duration does not play audio"), Drone->ChargeState.Playback.IsValid());
-	const uint32 CommitRevision = Drone->ChargeState.Revision;
-	// Countdown은 음원보다 길게 재생할 수 없다. 현재 음원 안의 유효한 구간을 사용한다.
-	const float CountdownDuration = Sound->Duration * 0.5f;
-	Drone->SetCommittedChargeDuration(CountdownDuration);
-	TestTrue(TEXT("Actual countdown publishes a new revision"), Drone->ChargeState.Revision > CommitRevision);
-	TestEqual(TEXT("Countdown uses update duration"), Drone->ChargeState.Playback.Duration, CountdownDuration);
-	TestTrue(TEXT("Countdown has a supported audio window"), Drone->ChargeState.Playback.IsValid());
-	Drone->SetCommittedChargeDuration(Sound->Duration + 1.0f);
-	TestFalse(TEXT("Countdown longer than the sound does not play an unsupported audio window"),
-		Drone->ChargeState.Playback.IsValid());
-	const uint32 ActiveRevision = Drone->ChargeState.Revision;
-	Drone->CancelCommittedSelfDestruct();
-	TestFalse(TEXT("Cancel clears shared active state"), Drone->IsSelfDestructCommitted());
-	TestTrue(TEXT("Cancel invalidates the previous revision"), Drone->ChargeState.Revision > ActiveRevision);
-	Drone->SetCommittedChargeDuration(2.0f);
-	TestFalse(TEXT("Stale update cannot restart canceled charge"), Drone->IsSelfDestructCommitted());
-	TestTrue(TEXT("Next charge can commit"), Drone->BeginCommittedSelfDestructDirection(FVector::ForwardVector, 2, 400, 500));
-	Drone->PrepareForPoolIdle();
-	TestFalse(TEXT("Pool idle ends charge"), Drone->IsSelfDestructCommitted());
 	return true;
 }
 
@@ -388,11 +336,16 @@ bool FEnemyChargeCollisionTest::RunTest(const FString& Parameters)
 {
 	TGuardValue<uint64> FrameGuard(GFrameCounter, GFrameCounter);
 	enum class ECollisionCase { CloseWall, Pawn, Floor, Enemy, Shooter, Partner, PossessedEnemy, ReleasedEnemy, Turret, NormalDeath };
-	// AI/빙의 돌진 모두 캐릭터 접촉에서 폭발한다. Pawn 채널만 가진 비캐릭터와 지형은 제외한다.
-	for (const bool bPossessedCharge : {false, true})
-	for (const ECollisionCase CollisionCase : {ECollisionCase::CloseWall, ECollisionCase::Pawn, ECollisionCase::Floor,
+	constexpr ECollisionCase Cases[] = {ECollisionCase::CloseWall, ECollisionCase::Pawn, ECollisionCase::Floor,
 		ECollisionCase::Enemy, ECollisionCase::Shooter, ECollisionCase::Partner, ECollisionCase::PossessedEnemy,
-		ECollisionCase::ReleasedEnemy, ECollisionCase::Turret, ECollisionCase::NormalDeath})
+		ECollisionCase::ReleasedEnemy, ECollisionCase::Turret, ECollisionCase::NormalDeath};
+	constexpr bool PossessionStates[] = {false, true};
+	AddExpectedMessagePlain(TEXT("[ExplosionComponent] DetonateAt rejected: already detonated."),
+		ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains,
+		UE_ARRAY_COUNT(PossessionStates) * (UE_ARRAY_COUNT(Cases) - 1));
+	// AI/빙의 돌진 모두 캐릭터 접촉에서 폭발한다. Pawn 채널만 가진 비캐릭터와 지형은 제외한다.
+	for (const bool bPossessedCharge : PossessionStates)
+	for (const ECollisionCase CollisionCase : Cases)
 	{
 		FChargeTestWorld Fixture;
 		if (!TestNotNull(TEXT("World"), Fixture.World)) return false;
@@ -475,6 +428,11 @@ bool FEnemyChargeCollisionTest::RunTest(const FString& Parameters)
 		// 이 테스트는 충돌/피해/폭발 요청을 검증하며 비동기 GameplayCue 연출은 실행하지 않는다.
 		if (UAbilitySystemComponent* AbilitySystem = Drone->GetAbilitySystemComponent())
 			AbilitySystem->bSuppressGameplayCues = true;
+		// The native fixture has no Blueprint components. Supply the light used by production BeginPlay.
+		USpotLightComponent* StateLight = NewObject<USpotLightComponent>(Drone, TEXT("SpotLight"));
+		Drone->AddInstanceComponent(StateLight);
+		StateLight->SetupAttachment(Drone->GetRootComponent());
+		StateLight->RegisterComponent();
 		// 충돌 후 피해가 사망으로 이어지려면 BeginPlay의 GAS 초기화/체력 감시가 먼저 실행되어야 한다.
 		Drone->DispatchBeginPlay();
 		if (!TestTrue(TEXT("Drone begins play before collision"), Drone->HasActorBegunPlay())

@@ -20,6 +20,7 @@
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
 #include "RenderGraphUtils.h"
+#include "RenderingThread.h"
 #include "Rendering/SlateRenderer.h"
 #include "ScreenPass.h"
 #include "ShaderCore.h"
@@ -74,18 +75,20 @@ void FRDGModule::RegisterSlateHook()
 				Renderer->OnAddBackBufferReadyToPresentPass().AddRaw(
 					this,
 					&FRDGModule::HandleBackBufferReadyRDG);
+			SlatePreTickHandle = FSlateApplication::Get().OnPreTick().AddRaw(
+				this, &FRDGModule::UpdateBackBufferParameters);
 		}
 	}
 }
 
-ULocalPlayerPostProcessSubsystem* FRDGModule::ResolvePostProcessSubsystem(
-	const SWindow& Window) const
+void FRDGModule::UpdateBackBufferParameters(float DeltaTime)
 {
-	if (!GEngine)
+	if (!IsInGameThread() || !GEngine)
 	{
-		return nullptr;
+		return;
 	}
 
+	TMap<const SWindow*, FBackBufferParameters> FrameParameters;
 	for (const FWorldContext& WorldContext : GEngine->GetWorldContexts())
 	{
 		UWorld* World = WorldContext.World();
@@ -107,7 +110,7 @@ ULocalPlayerPostProcessSubsystem* FRDGModule::ResolvePostProcessSubsystem(
 		}
 
 		const TSharedPtr<SWindow> GameWindow = ViewportClient->GetWindow();
-		if (!GameWindow.IsValid() || GameWindow.Get() != &Window)
+		if (!GameWindow.IsValid() || FrameParameters.Contains(GameWindow.Get()))
 		{
 			continue;
 		}
@@ -120,11 +123,20 @@ ULocalPlayerPostProcessSubsystem* FRDGModule::ResolvePostProcessSubsystem(
 
 		if (ULocalPlayerPostProcessSubsystem* Subsystem = LocalPlayer->GetSubsystem<ULocalPlayerPostProcessSubsystem>())
 		{
-			return Subsystem;
+			Subsystem->TickFrame();
+			const FPostProcessStrcture& SceneParameters = Subsystem->GetPostProcessStrcture();
+			FrameParameters.Add(GameWindow.Get(), FBackBufferParameters{
+				SceneParameters.PixelSorting, SceneParameters.ZoomBlur, Subsystem->GetUIPostProcessStrcture()});
 		}
 	}
 
-	return nullptr;
+	// Queue value snapshots before Slate submits the frame. World contexts and
+	// local-player subsystems are owned by the game thread.
+	ENQUEUE_RENDER_COMMAND(RDGUpdateBackBufferParameters)(
+		[this, FrameParameters = MoveTemp(FrameParameters)](FRHICommandListImmediate&) mutable
+		{
+			RenderThreadBackBufferParameters = MoveTemp(FrameParameters);
+		});
 }
 
 #if WITH_EDITOR
@@ -158,6 +170,7 @@ void FRDGModule::OpenDebugWindowFromMenu()
 
 void FRDGModule::ShutdownModule()
 {
+	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 #if WITH_EDITOR
 	if (UToolMenus::IsToolMenuUIEnabled())
 	{
@@ -173,12 +186,18 @@ void FRDGModule::ShutdownModule()
 
 	if (FSlateApplication::IsInitialized())
 	{
+		FSlateApplication::Get().OnPreTick().Remove(SlatePreTickHandle);
 		if (FSlateRenderer* Renderer = FSlateApplication::Get().GetRenderer())
 		{
 			Renderer->OnAddBackBufferReadyToPresentPass().Remove(BackBufferReadyHandle);
 		}
 	}
 
+	if (SlatePreTickHandle.IsValid())
+	{
+		FlushRenderingCommands();
+	}
+	SlatePreTickHandle.Reset();
 	BackBufferReadyHandle.Reset();
 	DebugWindowManager.Reset();
 }
@@ -202,29 +221,19 @@ void FRDGModule::HandleBackBufferReadyRDG(FRDGBuilder& GraphBuilder, SWindow& Wi
 		return;
 	}
 
-	ULocalPlayerPostProcessSubsystem* Subsystem =
-		ResolvePostProcessSubsystem(Window);
-	if (!Subsystem)
+	const FBackBufferParameters* Parameters = RenderThreadBackBufferParameters.Find(&Window);
+	if (!Parameters)
 	{
 		return;
 	}
 
-	Subsystem->TickFrame();
-
-	const FPixelSortingParameters& PixelSortingParams =
-		Subsystem->GetPostProcessStrcture().PixelSorting;
-	const FZoomBlurParameters& ZoomBlurParams =
-		Subsystem->GetPostProcessStrcture().ZoomBlur;
-	const FUIChromaticAberrationParameters& ChromaticParams =
-		Subsystem->GetUIPostProcessStrcture().ChromaticAberration;
-	const FDeathChromaticAberrationParameters& DeathChromaticParams =
-		Subsystem->GetUIPostProcessStrcture().DeathChromaticAberration;
-	const FOverlayParameters& OverlayParams =
-		Subsystem->GetUIPostProcessStrcture().Overlay;
-	const FSplitPrismParameters& SplitPrismParams =
-		Subsystem->GetUIPostProcessStrcture().SplitPrism;
-	const FScreenBlackoutParameters& ScreenBlackoutParams =
-		Subsystem->GetUIPostProcessStrcture().ScreenBlackout;
+	const FPixelSortingParameters& PixelSortingParams = Parameters->PixelSorting;
+	const FZoomBlurParameters& ZoomBlurParams = Parameters->ZoomBlur;
+	const FUIChromaticAberrationParameters& ChromaticParams = Parameters->UI.ChromaticAberration;
+	const FDeathChromaticAberrationParameters& DeathChromaticParams = Parameters->UI.DeathChromaticAberration;
+	const FOverlayParameters& OverlayParams = Parameters->UI.Overlay;
+	const FSplitPrismParameters& SplitPrismParams = Parameters->UI.SplitPrism;
+	const FScreenBlackoutParameters& ScreenBlackoutParams = Parameters->UI.ScreenBlackout;
 
 	if (!PixelSortingParams.bEnabled
 		&& !ZoomBlurParams.bEnabled
