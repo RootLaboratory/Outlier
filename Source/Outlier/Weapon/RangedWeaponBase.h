@@ -81,6 +81,7 @@ protected:
 	uint32 LastPresentedShotId = 0;
 	uint64 PresentedShotMask = 0;
 	uint32 LastOwnerFeedbackShotId = 0;
+	double LastRoundAimGripHoldUntil = 0.0;
 	mutable bool bWarnedShotFallback = false;
 	UPROPERTY(Transient) FWeaponShotSnapshot LastResolvedShot;
 	void ApplyOwnerDamageModifiers(FOutlierDamageRequest& Request) const;
@@ -411,6 +412,7 @@ public:
 	virtual void RecoverBloom(float DeltaTime);
 	virtual float GetCurrentSpread() const;
 	int32 GetCurrentAmmo() const { return CurrentAmmo; }
+	bool ShouldHoldLastRoundAimGrip() const;
 	int32 GetMagazineSize() const { return MagazineSize; }
 	void RestoreCheckpointAmmo(int32 SavedAmmo);
 	void RefillMagazineForWeaponOvercharge();
@@ -471,7 +473,10 @@ protected:
 		float ControlKickInterpSpeed,
 		float CameraShakeScale,
 		float CameraShakeDuration,
-		uint32 ShotId, uint32 EquipmentRevision, ACharacter* FiredBy);
+		uint32 ShotId,
+		uint32 EquipmentRevision,
+		ACharacter* FiredBy,
+		bool bTriggersAutoReload);
 
 	// 서버에서 확정한 약점 피격 결과를 무기 소유 클라이언트의 크로스헤어에 전달한다.
 	UFUNCTION(Client, Unreliable)

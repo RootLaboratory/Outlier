@@ -297,8 +297,9 @@ public:
 		const USkeletalMeshComponent* Arms = ShooterAnim.GetOwningComponent();
 		if (!CanTrackPistolAutoReloadGrip(ShooterAnim) || !Character->IsAimInputHeld() ||
 			!Weapon || Weapon != Character->GetCurrentWeapon() || !Arms ||
-			ShooterAnim.ViewModelProceduralRuntime.bIsReloading ||
-			ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER)
+			(!bConfirmedAutoReload && ShooterAnim.ViewModelProceduralRuntime.bIsReloading) ||
+			(ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER &&
+				!(bConfirmedAutoReload && HasCapturedPistolAutoReloadGrip())))
 		{
 			return;
 		}
@@ -321,10 +322,17 @@ public:
 			const UShooterCombatComponent* Combat = GetCachedCombatComponent(*Character);
 			// 승인 뒤 도착한 반동이 재장전 시작 자세를 덮지 않게 한다.
 			if ((Combat && Combat->IsAutoReloadRequestActive()) ||
-				Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1))
+				(Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1) &&
+					!Weapon->ShouldHoldLastRoundAimGrip()))
 			{
 				return;
 			}
+		}
+
+		// 재장전이 시작된 뒤에는 미리 저장해 둔 조준 그립만 사용함
+		if (ShooterAnim.ViewModelProceduralRuntime.bIsReloading)
+		{
+			return;
 		}
 
 		static const FName GunBone(TEXT("ik_hand_gun"));
@@ -1630,6 +1638,18 @@ void UShooterFirstPersonAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	bIsReloading = CachedShooterCharacter->IsReloading();
 	bIsEquipping = CachedShooterCharacter->GetActionLock() == EShooterActionLock::Equip;
 	bIsDead = CachedShooterCharacter->IsDead();
+	const ARangedWeaponBase* AwaitingReloadPistol = !ViewModelProceduralRuntime.bIsReloading &&
+		!CachedShooterCharacter->HasAuthority() &&
+		CurrentWeaponType == EWeaponType::Pistol ? Cast<ARangedWeaponBase>(CurrentWeapon) : nullptr;
+	if (AwaitingReloadPistol && AwaitingReloadPistol->GetCurrentAmmo() == 0)
+	{
+		// 탄약은 승인 전에 복제될 수 있다. 조준 블렌드가 사라지기 전에 그립을 보관한다.
+		FShooterFirstPersonAnimProxy& Proxy = GetProxyOnGameThread<FShooterFirstPersonAnimProxy>();
+		if (!Proxy.HasCapturedPistolAutoReloadGrip())
+		{
+			Proxy.CapturePistolAutoReloadGrip(*this, true);
+		}
+	}
 	AimPitch = FRotator::NormalizeAxis(CachedShooterCharacter->GetBaseAimRotation().Pitch);
 
 	bIsFalling = CharacterMovement->IsFalling();
@@ -1827,9 +1847,11 @@ void UShooterFirstPersonAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	const bool bSuitRifle = CurrentWeaponType == EWeaponType::Rifle && CachedPresentation == EShooterPresentation::Suit;
 	if (bSuitPistol && bIsReloading && !ViewModelProceduralRuntime.bIsReloading)
 	{
-		// 리슨 서버에서는 수동 요청도 자동 요청 ID를 쓸 수 있으므로 진입 시 남은 탄으로 구분한다.
+		// 클라이언트에서는 승인과 탄약 복제의 도착 순서가 다를 수 있어 요청 종류를 먼저 확인한다.
+		const UShooterCombatComponent* Combat = CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>();
 		const ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(CurrentWeapon);
-		bSuitPistolManualReload = RangedWeapon && RangedWeapon->GetCurrentAmmo() > 0;
+		bSuitPistolManualReload = Combat && (!Combat->IsAutoReloadRequestActive() ||
+			(CachedShooterCharacter->HasAuthority() && RangedWeapon && RangedWeapon->GetCurrentAmmo() > 0));
 	}
 	const FAnimMontageInstance* ReloadInstance = (bSuitPistol || bSuitRifle) && bReloadProceduralActive && ReloadMontage
 		? GetActiveInstanceForMontage(ReloadMontage) : nullptr;
@@ -3105,7 +3127,12 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralValues(float De
 		? CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>() : nullptr;
 	const bool bPistolAutoReloadFromAim = Combat && Combat->IsAutoReloadRequestActive();
 	// 자동 재장전 승인은 탄약 복제보다 먼저 도착할 수 있다. 그립 해제는 재장전 IK에서만 처리한다.
-	const float LeftHandFirePoseAlpha = bPistolAutoReloadFromAim
+	// 마지막 발 반동이 승인보다 먼저 오면 재장전 시작까지 조준 그립을 유지한다.
+	const ARangedWeaponBase* AimPistol = CurrentWeaponType == EWeaponType::Pistol &&
+		!bIsReloading && CachedShooterCharacter && CachedShooterCharacter->IsAimInputHeld()
+		? Cast<ARangedWeaponBase>(CurrentWeapon) : nullptr;
+	const bool bHoldLastRoundAimGrip = AimPistol && AimPistol->ShouldHoldLastRoundAimGrip();
+	const float LeftHandFirePoseAlpha = bPistolAutoReloadFromAim || bHoldLastRoundAimGrip
 		? 0.0f : FMath::Clamp(ViewModelFireIKAlpha, 0.0f, 1.0f);
 
 	const float LeftHandActionIKAlphaScale =
