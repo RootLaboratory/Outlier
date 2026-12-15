@@ -1276,6 +1276,15 @@ void UShooterCombatComponent::ResumeAutoReloadPresentation()
 
 	// 대기 중 완료/취소 응답은 ClearReloadRequest가 이미 제거한다. 아직 유효한
 	// 서버 승인만 표시하며, 이 함수에서는 서버 탄약이나 발사 입력을 변경하지 않는다.
+	if (Shooter->GetWeaponType() == EWeaponType::Pistol)
+	{
+		const USkeletalMeshComponent* FirstPersonMesh = Shooter->GetFirstPersonMesh();
+		if (UShooterFirstPersonAnimInstance* Anim = FirstPersonMesh
+			? Cast<UShooterFirstPersonAnimInstance>(FirstPersonMesh->GetAnimInstance()) : nullptr)
+		{
+			Anim->PreparePistolAutoReloadGrip();
+		}
+	}
 	bDeferredAutoReloadPresentation = false;
 	bIsReloading = true;
 	Shooter->BeginActionLock(EShooterActionLock::Reload);

@@ -39,6 +39,7 @@ public:
 
 	void AddViewModelRecoil(float GameplayRecoilScale, const FVector2D& NormalizedShotDirection,
 		float UpgradeRecoilMultiplier = 1.0f);
+	void PreparePistolAutoReloadGrip();
 
 	float GetViewModelAimAlpha() const { return ViewModelAimAlpha; }
 	float GetViewModelSprintAlpha() const { return ViewModelSprintAlpha; }
