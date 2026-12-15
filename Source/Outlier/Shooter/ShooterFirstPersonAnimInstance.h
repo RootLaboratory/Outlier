@@ -530,6 +530,7 @@ protected:
 		float StartIK = 0.0f;
 		float StartSprint = 0.0f;
 		float StartAppliedSprint = 0.0f;
+		float StartAutoAim = 0.0f;
 		bool bActive = false;
 	} SuitReloadEntry;
 };
