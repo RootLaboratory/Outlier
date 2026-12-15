@@ -3071,13 +3071,13 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralValues(float De
 	const float LeftHandWeaponDetailAlpha = GetEasedAlpha(LeftHandRawWeaponDetailAlpha, WeaponValues.WeaponDetailAlphaEaseStrength);
 	const float LeftHandFirearmAlpha = bUseFirearmProcedural ? LeftHandWeaponDetailAlpha : 0.0f;
 	const float LeftHandSlideIKBlendAlpha = FMath::Clamp(ViewModelSlideIKBlendAlpha, 0.0f, 1.0f);
-	const ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(CurrentWeapon);
-	const bool bWorkwearEmptyReloadFromAim = CurrentWeaponType == EWeaponType::Pistol &&
-		CachedPresentation == EShooterPresentation::PreSuit && bIsReloading &&
-		WorkwearSprintReloadMontageId != INDEX_NONE && WorkwearReloadStartAimAlpha > KINDA_SMALL_NUMBER &&
-		RangedWeapon && RangedWeapon->GetCurrentAmmo() == 0;
-	// 조준 중 마지막 발로 재장전이 시작되면 왼손 그립 해제는 재장전 IK에서만 처리
-	const float LeftHandFirePoseAlpha = bWorkwearEmptyReloadFromAim
+	const bool bAimingDuringPistolReload = CurrentWeaponType == EWeaponType::Pistol && bIsReloading &&
+		CachedShooterCharacter && CachedShooterCharacter->IsAimInputHeld();
+	const UShooterCombatComponent* Combat = bAimingDuringPistolReload
+		? CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>() : nullptr;
+	const bool bPistolAutoReloadFromAim = Combat && Combat->IsAutoReloadRequestActive();
+	// 자동 재장전 승인은 탄약 복제보다 먼저 도착할 수 있다. 그립 해제는 재장전 IK에서만 처리한다.
+	const float LeftHandFirePoseAlpha = bPistolAutoReloadFromAim
 		? 0.0f : FMath::Clamp(ViewModelFireIKAlpha, 0.0f, 1.0f);
 
 	const float LeftHandActionIKAlphaScale =
