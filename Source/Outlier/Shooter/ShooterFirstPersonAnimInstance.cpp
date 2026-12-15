@@ -285,17 +285,41 @@ public:
 		PistolAutoReloadGrip.Reset();
 	}
 
-	void CapturePistolAutoReloadGrip(const UShooterFirstPersonAnimInstance& ShooterAnim)
+	void CapturePistolAutoReloadGrip(const UShooterFirstPersonAnimInstance& ShooterAnim, bool bConfirmedAutoReload = false)
 	{
 		const AShooterCharacter* Character = ShooterAnim.CachedShooterCharacter;
 		const ARangedWeaponBase* Weapon = Cast<ARangedWeaponBase>(ShooterAnim.CurrentWeapon);
 		const USkeletalMeshComponent* Arms = ShooterAnim.GetOwningComponent();
 		if (!CanTrackPistolAutoReloadGrip(ShooterAnim) || !Character->IsAimInputHeld() ||
-			!Weapon || !Arms || ShooterAnim.ViewModelProceduralRuntime.bIsReloading ||
-			ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER ||
-			Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1))
+			!Weapon || Weapon != Character->GetCurrentWeapon() || !Arms ||
+			ShooterAnim.ViewModelProceduralRuntime.bIsReloading ||
+			ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER)
 		{
 			return;
+		}
+
+		const double Now = Character->GetWorld()->GetTimeSeconds();
+		const uint32 EquipGeneration = Character->GetEquipActionGeneration();
+		if (bConfirmedAutoReload)
+		{
+			// 발사 반동을 먼저 받은 경우 발사 직전 그립을 유지한다.
+			if (HasCapturedPistolAutoReloadGrip() && PistolAutoReloadGrip->Weapon.Get() == Weapon &&
+				PistolAutoReloadGrip->EquipGeneration == EquipGeneration &&
+				Now - PistolAutoReloadGrip->CaptureTime <= WorkwearPistolReloadEntryDuration)
+			{
+				PistolAutoReloadGrip->CaptureTime = Now;
+				return;
+			}
+		}
+		else
+		{
+			const UShooterCombatComponent* Combat = GetCachedCombatComponent(*Character);
+			// 승인 뒤 도착한 반동이 재장전 시작 자세를 덮지 않게 한다.
+			if ((Combat && Combat->IsAutoReloadRequestActive()) ||
+				Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1))
+			{
+				return;
+			}
 		}
 
 		static const FName GunBone(TEXT("ik_hand_gun"));
@@ -311,14 +335,14 @@ public:
 			return;
 		}
 
-		// 반동을 더하기 직전에 화면에 적용된 그립과 팔 길이를 저장한다.
+		// 반동 또는 재장전 몽타주를 적용하기 전 화면에 표시된 그립과 팔 길이를 저장한다.
 		const FTransform GunTransform = Arms->GetBoneTransform(Gun);
 		const FTransform WristTransform = Arms->GetBoneTransform(Wrist);
 		PistolAutoReloadEntryWeight = 0.0f;
 		FPistolAutoReloadGrip& Entry = PistolAutoReloadGrip.Emplace();
 		Entry.Weapon = ShooterAnim.CurrentWeapon;
-		Entry.EquipGeneration = Character->GetEquipActionGeneration();
-		Entry.ShotTime = Character->GetWorld()->GetTimeSeconds();
+		Entry.EquipGeneration = EquipGeneration;
+		Entry.CaptureTime = Now;
 		Entry.WristInGun = WristTransform.GetRelativeTransform(GunTransform);
 		Entry.ElbowInGun = GunTransform.InverseTransformPosition(Arms->GetBoneTransform(Elbow).GetLocation());
 		Entry.Reach = FVector::Distance(Arms->GetBoneTransform(Shoulder).GetLocation(), WristTransform.GetLocation());
@@ -662,8 +686,8 @@ private:
 		const FAnimMontageInstance* Montage = bReloading && ReloadMontage
 			? ShooterAnim.GetActiveInstanceForMontage(ReloadMontage) : nullptr;
 		const bool bWaitingForMontage = Entry.MontageId == INDEX_NONE;
-		const double SinceShot = Character->GetWorld()->GetTimeSeconds() - Entry.ShotTime;
-		if (bWaitingForMontage && SinceShot > WorkwearPistolReloadEntryDuration)
+		const double SinceCapture = Character->GetWorld()->GetTimeSeconds() - Entry.CaptureTime;
+		if (bWaitingForMontage && SinceCapture > WorkwearPistolReloadEntryDuration)
 		{
 			PistolAutoReloadGrip.Reset();
 			return;
@@ -1193,7 +1217,7 @@ private:
 	{
 		TWeakObjectPtr<AWeaponBase> Weapon;
 		uint32 EquipGeneration = 0;
-		double ShotTime = 0.0;
+		double CaptureTime = 0.0;
 		int32 MontageId = INDEX_NONE;
 		float SectionStart = 0.0f;
 		FTransform WristInGun = FTransform::Identity;
@@ -2562,6 +2586,11 @@ void UShooterFirstPersonAnimInstance::TraceFinalizedFirstPersonBones()
 void UShooterFirstPersonAnimInstance::AddViewModelRecoil(float GameplayRecoilScale)
 {
 	AddViewModelRecoil(GameplayRecoilScale, FVector2D::ZeroVector);
+}
+
+void UShooterFirstPersonAnimInstance::PreparePistolAutoReloadGrip()
+{
+	GetProxyOnGameThread<FShooterFirstPersonAnimProxy>().CapturePistolAutoReloadGrip(*this, true);
 }
 
 void UShooterFirstPersonAnimInstance::AddViewModelRecoil(float GameplayRecoilScale,
