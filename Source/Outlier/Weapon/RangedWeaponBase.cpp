@@ -2078,13 +2078,21 @@ int32 ARangedWeaponBase::ResolveADSBlurStencil()
 	return StencilValue > 0 ? StencilValue : DefaultADSWeaponStencil;
 }
 
+bool ARangedWeaponBase::ShouldHoldLastRoundAimGrip() const
+{
+	return FPlatformTime::Seconds() < LastRoundAimGripHoldUntil;
+}
+
 void ARangedWeaponBase::ClientNotifyShotFired_Implementation(
 	FVector2D NormalizedShotDirection,
 	FVector2D ControlRecoilDelta,
 	float ControlKickInterpSpeed,
 	float CameraShakeScale,
 	float CameraShakeDuration,
-	uint32 ShotId, uint32 EquipmentRevision, ACharacter* FiredBy)
+	uint32 ShotId,
+	uint32 EquipmentRevision,
+	ACharacter* FiredBy,
+	bool bTriggersAutoReload)
 {
 	if (static_cast<int32>(ShotId - LastOwnerFeedbackShotId) <= 0) return;
 	LastOwnerFeedbackShotId = ShotId;
@@ -2097,6 +2105,11 @@ void ARangedWeaponBase::ClientNotifyShotFired_Implementation(
 	ACharacter* OwnerCharacter = Cast<ACharacter>(WeaponOwner);
 	if (OwnerCharacter && OwnerCharacter->IsLocallyControlled())
 	{
+		// 마지막 발 알림이 재장전 승인보다 먼저 오면 잠시 조준 그립을 유지함
+		constexpr double AimGripApprovalWaitSeconds = 0.5;
+		LastRoundAimGripHoldUntil = bTriggersAutoReload
+			? FPlatformTime::Seconds() + AimGripApprovalWaitSeconds
+			: 0.0;
 		if (ULocalPlayerUISubSystem* UISubsystem = GetLocalUISubsystem())
 		{
 			UISubsystem->OnRep_ShootCrosshairChanged(ReuseCooldown);
@@ -3629,13 +3642,18 @@ void ARangedWeaponBase::PerformAttack()
 		ApplyBloomPerShot();
 	}
 	ApplyRecoil();
+	const bool bTriggersPistolAutoReload =
+		GetWeaponType() == EWeaponType::Pistol && !bInfiniteAmmo && CurrentAmmo == 0 && CanReload();
 	ClientNotifyShotFired(
 		GetNormalizedLastShotDirection(),
 		LastCalculatedControlRecoil,
 		bHasActiveRecoilProfile ? ActiveRecoilProfile.ControlKickInterpSpeed : 0.0f,
 		LastWeaponCameraShakeScale,
 		LastWeaponCameraShakeDuration,
-		LastResolvedShot.ShotId, LastResolvedShot.EquipmentRevision, LastResolvedShot.Shooter);
+		LastResolvedShot.ShotId,
+		LastResolvedShot.EquipmentRevision,
+		LastResolvedShot.Shooter,
+		bTriggersPistolAutoReload);
 
 	if (AShooterCharacter* Shooter = Cast<AShooterCharacter>(WeaponOwner))
 	{

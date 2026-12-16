@@ -109,6 +109,7 @@ namespace
 	constexpr float SuitPistolReloadAimReleaseSprintBlendSpeed = 3.4f;
 	constexpr float SuitPistolReloadGripReturnSpeed = 240.0f;
 	constexpr float WorkwearPistolReloadEntryDuration = 0.25f;
+	constexpr float WorkwearAutoReloadAimGripReleaseRateScale = 2.5f;
 	constexpr float PistolLevelAimToleranceDegrees = 1.0f;
 	constexpr float WorkwearReloadSprintAimMaxReleaseSlowdown = 0.22f;
 	constexpr float WorkwearReloadLookUpSprintReleaseStepSeconds = 0.04f;
@@ -119,6 +120,17 @@ namespace
 	constexpr float WorkwearAutoReloadGripReleaseProgress = 0.60f;
 	constexpr float WorkwearAutoReloadGripJoinProgress = 1.40f;
 	constexpr float WorkwearAutoReloadGripHoldWeight = 0.25f;
+	constexpr float WorkwearAutoReloadGripHandoffSeconds = 0.22f;
+	constexpr float WorkwearPistolAutoReloadTravelBlendStart = 0.32f;
+	constexpr float WorkwearPistolAutoReloadTravelBlendEnd = 0.62f;
+	constexpr double WorkwearPistolAutoReloadTravelSoftSpeed = 108.0;
+	constexpr double WorkwearPistolAutoReloadTravelSpeed = 156.0;
+	constexpr float WorkwearAutoReloadWristSmoothingStart = 0.04f;
+	constexpr float WorkwearAutoReloadWristSmoothingFull = 0.13f;
+	constexpr float WorkwearAutoReloadWristSmoothingFade = 1.08f;
+	constexpr float WorkwearAutoReloadWristSmoothingEnd = 1.40f;
+	constexpr double WorkwearAutoReloadWristSoftSpeed = 240.0;
+	constexpr double WorkwearAutoReloadWristPeakSpeed = 365.0;
 	constexpr float SuitPistolAutoReloadWristReleaseDuration = 0.36f;
 	constexpr double PistolAutoReloadWristTravelSpeed = 480.0;
 	constexpr double PistolAutoReloadWristRotationSpeed = 660.0;
@@ -137,6 +149,32 @@ namespace
 	{
 		return FMath::SmoothStep(FadeInStart, FadeInEnd, Value) *
 			(1.0f - FMath::SmoothStep(FadeOutStart, FadeOutEnd, Value));
+	}
+
+	float GetPistolAutoReloadAimAlpha(float PreviousRuntimeAimAlpha, float RuntimeAimAlpha,
+		float DeltaSeconds, bool bSuitPistol)
+	{
+		const float AimReturnResponse = bSuitPistol ? 22.0f : 20.0f;
+		// 작업복은 조준 복귀 알파에 따라 총이 올라가는 속도를 늘림
+		const float WorkwearAimReturnRate = FMath::Lerp(2.6f, 4.6f,
+			FMath::SmoothStep(0.0f, 0.28f, PreviousRuntimeAimAlpha));
+		// 조준기가 화면에서 가장 빠르게 올라오는 초반에는 복귀 속도를 낮춤
+		const float WorkwearAimReturnEaseIn = FMath::Lerp(0.42f, 1.0f,
+			FMath::SmoothStep(0.0f, 0.09f, PreviousRuntimeAimAlpha));
+		const float MaxAimReturnRate = bSuitPistol ? 6.8f : WorkwearAimReturnRate * WorkwearAimReturnEaseIn;
+		const float MaxAimReturnStepTime = bSuitPistol ? 1.0f / 30.0f : 1.0f / 35.0f;
+		float StepTime = FMath::Clamp(DeltaSeconds, 0.0f, MaxAimReturnStepTime);
+		if (!bSuitPistol)
+		{
+			// 조준 복귀가 진행된 뒤에는 긴 프레임의 경과 시간을 일부 반영함
+			const float LongFrameCatchUp = FMath::Clamp((DeltaSeconds - 1.0f / 24.0f) * 0.5f, 0.0f, 0.019f);
+			StepTime += LongFrameCatchUp * FMath::SmoothStep(0.0f, 0.24f, PreviousRuntimeAimAlpha);
+		}
+		const float Follow = 1.0f - FMath::Exp(-AimReturnResponse * StepTime);
+		const float RateLimitedStep = MaxAimReturnRate * StepTime;
+		const float MaxAimStep = bSuitPistol ? RateLimitedStep : FMath::Min(RateLimitedStep, 0.175f);
+		const float AimStep = FMath::Min((RuntimeAimAlpha - PreviousRuntimeAimAlpha) * Follow, MaxAimStep);
+		return PreviousRuntimeAimAlpha + AimStep;
 	}
 
 	float GetSuitPistolReloadPoseProgress(float Time, float InitialSpeed, float FullSpeed)
@@ -288,6 +326,7 @@ public:
 		WorkwearGripReturnMontageId = INDEX_NONE;
 		TrackedReloadSetbackMontageId = INDEX_NONE;
 		PistolAutoReloadGrip.Reset();
+		ResetWorkwearAutoReloadMotion();
 	}
 
 	void CapturePistolAutoReloadGrip(const UShooterFirstPersonAnimInstance& ShooterAnim, bool bConfirmedAutoReload = false)
@@ -297,8 +336,9 @@ public:
 		const USkeletalMeshComponent* Arms = ShooterAnim.GetOwningComponent();
 		if (!CanTrackPistolAutoReloadGrip(ShooterAnim) || !Character->IsAimInputHeld() ||
 			!Weapon || Weapon != Character->GetCurrentWeapon() || !Arms ||
-			ShooterAnim.ViewModelProceduralRuntime.bIsReloading ||
-			ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER)
+			(!bConfirmedAutoReload && ShooterAnim.ViewModelProceduralRuntime.bIsReloading) ||
+			(ShooterAnim.ViewModelProceduralRuntime.AimAlpha <= KINDA_SMALL_NUMBER &&
+				!(bConfirmedAutoReload && HasCapturedPistolAutoReloadGrip())))
 		{
 			return;
 		}
@@ -321,10 +361,17 @@ public:
 			const UShooterCombatComponent* Combat = GetCachedCombatComponent(*Character);
 			// 승인 뒤 도착한 반동이 재장전 시작 자세를 덮지 않게 한다.
 			if ((Combat && Combat->IsAutoReloadRequestActive()) ||
-				Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1))
+				(Weapon->GetCurrentAmmo() > (Character->HasAuthority() ? 0 : 1) &&
+					!Weapon->ShouldHoldLastRoundAimGrip()))
 			{
 				return;
 			}
+		}
+
+		// 재장전이 시작된 뒤에는 미리 저장해 둔 조준 그립만 사용함
+		if (ShooterAnim.ViewModelProceduralRuntime.bIsReloading)
+		{
+			return;
 		}
 
 		static const FName GunBone(TEXT("ik_hand_gun"));
@@ -358,6 +405,17 @@ public:
 		return PistolAutoReloadGrip.IsSet() && PistolAutoReloadGrip->MontageId == INDEX_NONE;
 	}
 
+	bool HasActivePistolAutoReloadGrip() const
+	{
+		return PistolAutoReloadGrip.IsSet() && PistolAutoReloadGrip->MontageId != INDEX_NONE;
+	}
+
+	bool CanUsePistolAutoReloadGrip(int32 MontageId) const
+	{
+		return PistolAutoReloadGrip.IsSet() &&
+			(PistolAutoReloadGrip->MontageId == MontageId || PistolAutoReloadGrip->MontageId == INDEX_NONE);
+	}
+
 	virtual void PreEvaluateAnimation(UAnimInstance* Instance) override
 	{
 		FAnimInstanceProxy::PreEvaluateAnimation(Instance);
@@ -367,6 +425,8 @@ public:
 		const USkeletalMesh* Mesh = Arms ? Arms->GetSkeletalMeshAsset() : nullptr;
 		const FFirstPersonProceduralAnimRuntime& Runtime = ShooterAnim.ViewModelProceduralRuntime;
 		WorkwearReloadDepthOffset = FVector::ZeroVector;
+		PistolIronSightHeight = 0.0;
+		WorkwearIronSightHandIndex = INDEX_NONE;
 		WorkwearReloadSetbackMontageId = INDEX_NONE;
 		if (PreviousMesh.Get() != Mesh || PreviousWeapon.Get() != ShooterAnim.CurrentWeapon)
 		{
@@ -375,6 +435,7 @@ public:
 			bHasWorkwearReloadGripPose = false;
 			WorkwearSprintReturnStartReloadPose = 0.0f;
 			WorkwearGripReturnMontageId = INDEX_NONE;
+			ResetWorkwearAutoReloadMotion();
 			TrackedReloadSetbackMontageId = INDEX_NONE;
 			PreviousMesh = Mesh;
 			PreviousWeapon = ShooterAnim.CurrentWeapon;
@@ -398,14 +459,19 @@ public:
 			bHasWorkwearReloadGripPose = false;
 			WorkwearSprintReturnStartReloadPose = 0.0f;
 			WorkwearGripReturnMontageId = INDEX_NONE;
+			ResetWorkwearAutoReloadMotion();
 			return;
 		}
+		UpdatePistolIronSight(ShooterAnim, Runtime, Arms, bSuit);
 		static const FName BoneNames[] = {TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l")};
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(BoneNames); ++Index)
 		{
 			MeshBoneIndices[Index] = Arms->GetBoneIndex(BoneNames[Index]);
 		}
 		bReloading = Runtime.bIsReloading;
+		WorkwearAutoReloadElbowWeight = 0.0f;
+		SuitAutoReloadElbowWeight = 0.0f;
+		SuitAutoReloadElbowEntryWeight = 0.0f;
 		UpdatePistolAutoReloadGrip(ShooterAnim);
 		// 정지 재장전 보정이 끝나는 프레임에 Sprint가 시작되면 직전 왼팔에서 이어감
 		const bool bCanContinueSprintReturn = bWorkwear && bHasPreviousPose && !bReloading &&
@@ -432,14 +498,25 @@ public:
 			ShooterAnim.ViewModelReloadIKBlendAlpha > KINDA_SMALL_NUMBER;
 		const bool bAutoReloadAimGrip = PistolAutoReloadGrip.IsSet() &&
 			PistolAutoReloadGrip->MontageId != INDEX_NONE;
-		if (bTrackWorkwearReloadGrip || bAutoReloadAimGrip)
+		UpdateWorkwearAutoReloadArmReturn(ShooterAnim, Runtime, bWorkwear, bAutoReloadAimGrip);
+		if (bTrackWorkwearReloadGrip || bAutoReloadAimGrip || WorkwearAutoReloadArmTail > 0.0f)
 		{
 			GunTargetIndex = Arms->GetBoneIndex(TEXT("ik_hand_gun"));
 			WorkwearReloadGripProgress = 1.0f - Runtime.ReloadPoseAlpha;
 			WorkwearReloadGripOffset = Runtime.LeftHandGripOffsetLoc;
+			WorkwearAimGripLocationInGun = ShooterAnim.ViewModelLeftHandGripOffsetLoc;
 		}
-		bLimitAutoReloadWristStep = bAutoReloadAimGrip && GunTargetIndex != INDEX_NONE &&
+		bLimitAutoReloadWristStep = (bAutoReloadAimGrip || WorkwearAutoReloadArmTail > 0.0f) && GunTargetIndex != INDEX_NONE &&
 			MeshBoneIndices[2] != INDEX_NONE;
+		bSmoothWorkwearAutoReload = bWorkwear && bLimitAutoReloadWristStep &&
+			MeshBoneIndices[0] != INDEX_NONE && MeshBoneIndices[1] != INDEX_NONE;
+		if (!bSmoothWorkwearAutoReload)
+		{
+			WorkwearWristVelocity = FVector::ZeroVector;
+			WorkwearElbowPoleVelocity = 0.0;
+			WorkwearElbowBendVelocity = 0.0;
+			WorkwearWristAngularVelocity = FVector::ZeroVector;
+		}
 		SuitAutoReloadWristDamping = bSuit && bAutoReloadAimGrip
 			? (bReloading ? 1.0f : 1.0f - FMath::SmoothStep(0.8f, 1.0f, Runtime.LeftHandFinalIKAlpha))
 			: 0.0f;
@@ -448,6 +525,30 @@ public:
 			const FTransform Gun = Arms->GetBoneTransform(GunTargetIndex, FTransform::Identity);
 			const FTransform Wrist = Arms->GetBoneTransform(MeshBoneIndices[2], FTransform::Identity);
 			PreviousAutoReloadWristInGun = Wrist.GetRelativeTransform(Gun);
+		}
+		if (bSuit && bLimitAutoReloadWristStep)
+		{
+			// 슈트 하향 조준에서는 재장전 진입과 그립 복귀 때 직전 팔꿈치 자세를 이어감
+			const float DownAimWeight = FMath::SmoothStep(20.0f, 60.0f, -ShooterAnim.AimPitch);
+			SuitAutoReloadElbowWeight = bReloading
+				? SuitAutoReloadElbowEntryWeight
+				: DownAimWeight * (1.0f - FMath::SmoothStep(0.985f, 1.0f, Runtime.LeftHandFinalIKAlpha));
+		}
+		if ((bWorkwear || SuitAutoReloadElbowWeight > KINDA_SMALL_NUMBER) && bLimitAutoReloadWristStep &&
+			MeshBoneIndices[0] != INDEX_NONE && MeshBoneIndices[1] != INDEX_NONE)
+		{
+			const FTransform Gun = Arms->GetBoneTransform(GunTargetIndex, FTransform::Identity);
+			const FVector Shoulder = Arms->GetBoneTransform(MeshBoneIndices[0], FTransform::Identity).GetLocation();
+			const FVector Elbow = Arms->GetBoneTransform(MeshBoneIndices[1], FTransform::Identity).GetLocation();
+			const FVector Wrist = Arms->GetBoneTransform(MeshBoneIndices[2], FTransform::Identity).GetLocation();
+			PreviousAutoReloadShoulderInGun = Gun.InverseTransformPosition(Shoulder);
+			PreviousAutoReloadElbowInGun = Gun.InverseTransformPosition(Elbow);
+			PreviousAutoReloadElbowAngle = GetAutoReloadBend(Shoulder, Elbow, Wrist);
+			if (bWorkwear)
+			{
+				WorkwearAutoReloadElbowWeight = bReloading ? WorkwearAutoReloadTravelCorrection
+					: 1.0f - FMath::SmoothStep(0.98f, 1.0f, Runtime.LeftHandFinalIKAlpha);
+			}
 		}
 		const AShooterCharacter* Character = ShooterAnim.CachedShooterCharacter;
 		const int32 ReloadMontageId = ShooterAnim.WorkwearSprintReloadMontageId;
@@ -657,6 +758,77 @@ public:
 	}
 
 private:
+	void UpdatePistolIronSight(const UShooterFirstPersonAnimInstance& ShooterAnim,
+		const FFirstPersonProceduralAnimRuntime& Runtime, const USkeletalMeshComponent* Arms, bool bSuit)
+	{
+		if (Runtime.AimAlpha > KINDA_SMALL_NUMBER)
+		{
+			const ARangedWeaponBase* Weapon = Cast<ARangedWeaponBase>(ShooterAnim.CurrentWeapon);
+			const UStaticMeshComponent* Optic = Weapon ? Weapon->GetFirstSightMesh() : nullptr;
+			if (!Optic || Optic->bHiddenInGame)
+			{
+				if (bSuit)
+				{
+					constexpr double SuitPistolIronSightHeight = 1.65;
+					PistolIronSightHeight = SuitPistolIronSightHeight * Runtime.AimAlpha;
+				}
+				else if (Weapon && Runtime.WallOffsetAlpha <= KINDA_SMALL_NUMBER)
+				{
+					const float PitchWeight = FMath::SmoothStep(5.0f, 56.0f, -ShooterAnim.AimPitch);
+					const float AimWeight = FMath::SmoothStep(0.85f, 0.985f, Runtime.AimAlpha);
+					WorkwearIronSightWeight = PitchWeight * AimWeight;
+					const AShooterCharacter* Character = ShooterAnim.CachedShooterCharacter;
+					const AController* Controller = Character ? Character->GetController() : nullptr;
+					const USkeletalMeshComponent* WeaponMesh = Weapon->GetFirstPersonWeaponMesh();
+					static const FName SightSocket(TEXT("Sight"));
+					static const FName HandBone(TEXT("hand_r"));
+					if (WorkwearIronSightWeight > KINDA_SMALL_NUMBER && Controller && WeaponMesh &&
+						WeaponMesh->DoesSocketExist(SightSocket))
+					{
+						WorkwearIronSightHandIndex = Arms->GetBoneIndex(HandBone);
+						if (WorkwearIronSightHandIndex != INDEX_NONE)
+						{
+							FVector ViewLocation;
+							FRotator ViewRotation;
+							Controller->GetPlayerViewPoint(ViewLocation, ViewRotation);
+							WorkwearIronSightViewInArms = Arms->GetComponentTransform().InverseTransformPosition(ViewLocation);
+							WorkwearIronSightInHand = Arms->GetBoneTransform(WorkwearIronSightHandIndex)
+								.InverseTransformPosition(WeaponMesh->GetSocketLocation(SightSocket));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	void UpdateWorkwearAutoReloadArmReturn(const UShooterFirstPersonAnimInstance& ShooterAnim,
+		const FFirstPersonProceduralAnimRuntime& Runtime, bool bWorkwear, bool bAutoReloadAimGrip)
+	{
+		const bool bCanFinishWorkwearArmReturn = bWorkwear && !bReloading &&
+			Runtime.WallOffsetAlpha <= KINDA_SMALL_NUMBER &&
+			!ShooterAnim.bIsSprinting && !ShooterAnim.bIsFalling && !ShooterAnim.bIsSliding;
+		if (!bCanFinishWorkwearArmReturn || bAutoReloadAimGrip)
+		{
+			WorkwearAutoReloadArmTail = 0.0f;
+			bWorkwearAutoReloadArmCaughtUp = false;
+		}
+		else if (bHadWorkwearAutoReloadGrip && Runtime.bIsAiming && Runtime.AimAlpha >= 0.97f)
+		{
+			// 재장전이 끝난 뒤 애님 그래프의 팔꿈치 자세에 합류할 때까지 보정을 유지함
+			WorkwearAutoReloadArmTail = WorkwearAutoReloadArmTailDuration;
+		}
+		else if (bWorkwearAutoReloadArmCaughtUp &&
+			WorkwearAutoReloadArmTail <= WorkwearAutoReloadArmTailDuration - 0.12f)
+		{
+			WorkwearAutoReloadArmTail = 0.0f;
+		}
+		else
+		{
+			WorkwearAutoReloadArmTail = FMath::Max(0.0f, WorkwearAutoReloadArmTail - GetDeltaSeconds());
+		}
+		bHadWorkwearAutoReloadGrip = bWorkwear && bAutoReloadAimGrip;
+	}
+
 	static bool CanTrackPistolAutoReloadGrip(const UShooterFirstPersonAnimInstance& ShooterAnim)
 	{
 		const AShooterCharacter* Character = ShooterAnim.CachedShooterCharacter;
@@ -685,6 +857,8 @@ private:
 	{
 		PistolAutoReloadEntryWeight = 0.0f;
 		PistolAutoReloadWristWeight = 0.0f;
+		WorkwearAutoReloadTravelCorrection = 0.0f;
+		WorkwearAutoReloadWristWeight = 0.0f;
 		bAutoReloadProceduralActive = false;
 		if (!PistolAutoReloadGrip.IsSet())
 		{
@@ -714,6 +888,7 @@ private:
 		{
 			const FFirstPersonProceduralAnimRuntime& Runtime = ShooterAnim.ViewModelProceduralRuntime;
 			if (!bWaitingForMontage && !bReloading &&
+				Runtime.AimAlpha >= 0.98f &&
 				(Runtime.LeftHandFinalIKAlpha >= 1.0f - KINDA_SMALL_NUMBER ||
 				 (Runtime.ReloadPoseAlpha <= KINDA_SMALL_NUMBER && ShooterAnim.ViewModelReloadIKBlendAlpha <= KINDA_SMALL_NUMBER)))
 			{
@@ -747,6 +922,18 @@ private:
 		}
 		const float Elapsed = Montage->GetPosition() - Entry.SectionStart;
 		const float Progress = Elapsed / WorkwearPistolReloadEntryDuration;
+		if (ShooterAnim.CachedPresentation == EShooterPresentation::Suit)
+		{
+			SuitAutoReloadElbowEntryWeight = 1.0f - FMath::SmoothStep(0.28f, 0.48f, Elapsed);
+		}
+		if (ShooterAnim.CachedPresentation == EShooterPresentation::PreSuit)
+		{
+			WorkwearAutoReloadTravelCorrection = 1.0f - FMath::SmoothStep(
+				WorkwearPistolAutoReloadTravelBlendStart, WorkwearPistolAutoReloadTravelBlendEnd, Elapsed);
+			WorkwearAutoReloadWristWeight = FMath::SmoothStep(
+				WorkwearAutoReloadWristSmoothingStart, WorkwearAutoReloadWristSmoothingFull, Elapsed) *
+				(1.0f - FMath::SmoothStep(WorkwearAutoReloadWristSmoothingFade, WorkwearAutoReloadWristSmoothingEnd, Elapsed));
+		}
 		GunTargetIndex = ShooterAnim.GetOwningComponent()->GetBoneIndex(TEXT("ik_hand_gun"));
 		const float ReleaseTime = FMath::Max(
 			ShooterAnim.CurrentProceduralValues->WeaponValues.LeftHandActionProceduralReleaseTime, 0.0f);
@@ -759,6 +946,12 @@ private:
 		PistolAutoReloadWristWeight = ShooterAnim.CachedPresentation == EShooterPresentation::Suit
 			? 1.0f - FMath::SmoothStep(0.0f, SuitPistolAutoReloadWristReleaseDuration, Elapsed)
 			: PistolAutoReloadEntryWeight;
+		if (ShooterAnim.CachedPresentation == EShooterPresentation::PreSuit)
+		{
+			// 저장된 그립에서 재장전 자세로 넘어가며 위치 보정을 서서히 해제함
+			PistolAutoReloadEntryWeight = 1.0f - FMath::SmoothStep(0.0f, WorkwearAutoReloadGripHandoffSeconds, Elapsed);
+			PistolAutoReloadWristWeight = PistolAutoReloadEntryWeight;
+		}
 	}
 
 	void ApplyPistolLeftArmCorrection(FPoseContext& Output)
@@ -786,7 +979,7 @@ private:
 			bHasWorkwearReloadGripPose = false;
 			WorkwearSprintReturnArmWeight = 0.0f;
 			WorkwearSprintReturnStartReloadPose = 0.0f;
-			ApplyReloadViewmodelDepth(Output.Pose);
+			ApplyViewmodelOffsets(Output.Pose);
 			return;
 		}
 		if (PistolAutoReloadEntryWeight > KINDA_SMALL_NUMBER || PistolAutoReloadWristWeight > KINDA_SMALL_NUMBER)
@@ -858,8 +1051,12 @@ private:
 		{
 			RelaxSprintReturnThumb(Output.Pose);
 		}
-		ApplyReloadViewmodelDepth(Output.Pose);
-		if (bLimitAutoReloadWristStep)
+		ApplyViewmodelOffsets(Output.Pose);
+		if (bSmoothWorkwearAutoReload)
+		{
+			SmoothWorkwearAutoReload(Output.Pose, Bones);
+		}
+		else if (bLimitAutoReloadWristStep)
 		{
 			LimitAutoReloadWristStep(Output.Pose, Bones);
 		}
@@ -877,13 +1074,31 @@ private:
 		PreviousAimAlpha = AppliedAimAlpha;
 	}
 
-	void ApplyReloadViewmodelDepth(FCompactPose& Pose)
+	void ApplyViewmodelOffsets(FCompactPose& Pose)
 	{
-		const FVector ReloadDepthOffset = WorkwearReloadDepthOffset + GetWorkwearReloadSetbackOffset(Pose);
-		if (!ReloadDepthOffset.IsNearlyZero())
+		// 조준기 높이는 뷰모델 루트에서 보정해 양팔과 총의 상대 자세를 유지함
+		FVector ViewmodelOffset = WorkwearReloadDepthOffset + GetWorkwearReloadSetbackOffset(Pose) +
+			FVector(0.0, 0.0, PistolIronSightHeight);
+		if (WorkwearIronSightHandIndex != INDEX_NONE)
+		{
+			const FCompactPoseBoneIndex Hand = Pose.GetBoneContainer().MakeCompactPoseIndex(FMeshPoseBoneIndex(WorkwearIronSightHandIndex));
+			if (Hand.GetInt() != INDEX_NONE)
+			{
+				FCSPose<FCompactPose> ComponentPose;
+				ComponentPose.InitPose(Pose);
+				const FVector Sight = ComponentPose.GetComponentSpaceTransform(Hand).TransformPosition(WorkwearIronSightInHand);
+				// Sight 소켓이 실제 가늠쇠보다 낮아 소켓 기준 목표 높이를 따로 사용함
+				constexpr double WorkwearSightSocketTargetHeight = -0.82;
+				constexpr double MaxIronSightLift = 2.0;
+				const double Height = Sight.Z + ViewmodelOffset.Z - WorkwearIronSightViewInArms.Z;
+				ViewmodelOffset.Z += FMath::Clamp(WorkwearSightSocketTargetHeight - Height, 0.0, MaxIronSightLift)
+					* WorkwearIronSightWeight;
+			}
+		}
+		if (!ViewmodelOffset.IsNearlyZero())
 		{
 			// 양손과 총을 함께 옮겨 그립 상대 자세와 손목 회전을 유지함
-			Pose[FCompactPoseBoneIndex(0)].AddToTranslation(ReloadDepthOffset);
+			Pose[FCompactPoseBoneIndex(0)].AddToTranslation(ViewmodelOffset);
 		}
 	}
 
@@ -940,6 +1155,183 @@ private:
 		ApplyPistolReloadArmTarget(Pose, ComponentPose, Bones, HandTarget, HandRotation, ElbowTarget, ShoulderOffset);
 	}
 
+	void ResetWorkwearAutoReloadMotion()
+	{
+		WorkwearAutoReloadArmTail = 0.0f;
+		bWorkwearAutoReloadArmCaughtUp = false;
+		bHadWorkwearAutoReloadGrip = false;
+		WorkwearWristVelocity = FVector::ZeroVector;
+		WorkwearElbowPoleVelocity = 0.0;
+		WorkwearElbowBendVelocity = 0.0;
+		WorkwearWristAngularVelocity = FVector::ZeroVector;
+	}
+
+	static double GetAutoReloadBend(const FVector& Shoulder, const FVector& Elbow, const FVector& Wrist)
+	{
+		const double CosAngle = FVector::DotProduct((Shoulder - Elbow).GetSafeNormal(), (Wrist - Elbow).GetSafeNormal());
+		return FMath::Acos(FMath::Clamp(CosAngle, -1.0, 1.0));
+	}
+
+	// 그립과 몽타주가 손을 넘겨줄 때 직전 속도에서 이어감
+	template <typename T>
+	static T FollowReloadMotion(const T& Previous, const T& Target, T& Velocity, double DeltaTime)
+	{
+		constexpr double Response = 32.0;
+		const T Error = Previous - Target;
+		const T Displacement = Velocity + Response * Error;
+		const double Decay = FMath::Exp(-Response * DeltaTime);
+		Velocity = (Velocity - Response * DeltaTime * Displacement) * Decay;
+		return Target + (Error + DeltaTime * Displacement) * Decay;
+	}
+
+	static FVector LimitReloadDisplacement(const FVector& Step, FVector& Velocity, double MaxStep)
+	{
+		const double SoftStep = 0.8 * MaxStep;
+		const double Length = Step.Size();
+		if (Length <= SoftStep)
+		{
+			return Step;
+		}
+		const double Headroom = MaxStep - SoftStep;
+		const double LimitedStep = SoftStep + Headroom * (1.0 - FMath::Exp((SoftStep - Length) / Headroom));
+		const double Scale = LimitedStep / Length;
+		Velocity *= Scale;
+		return Step * Scale;
+	}
+
+	FVector SmoothWorkwearAutoReloadWristLocation(const FVector& WristLocationInGun, double DeltaTime)
+	{
+		const FVector PreviousWristLocationInGun = PreviousAutoReloadWristInGun.GetLocation();
+		FVector WristTargetInGun = WristLocationInGun;
+		if (bReloading && PistolAutoReloadGrip.IsSet() && WorkwearAutoReloadTravelCorrection > 0.0f)
+		{
+			// 작업복이 그립을 놓을 때 손이 옆과 위로 크게 벌어지는 구간만 줄임
+			const FVector Grip = PistolAutoReloadGrip->WristInGun.GetLocation();
+			FVector ReleaseOffset = WristTargetInGun - Grip;
+			const double ReleaseWeight = WorkwearAutoReloadTravelCorrection;
+			ReleaseOffset.Y *= FMath::Lerp(1.0, 0.56, ReleaseWeight);
+			ReleaseOffset.Z -= FMath::Max(0.0, ReleaseOffset.Z) * 0.70 * ReleaseWeight;
+			WristTargetInGun = Grip + ReleaseOffset;
+		}
+		const FVector HandStep = FollowReloadMotion(
+			PreviousWristLocationInGun, WristTargetInGun, WorkwearWristVelocity, DeltaTime) - PreviousWristLocationInGun;
+		const double ReleaseProgress = 1.0 - static_cast<double>(PistolAutoReloadEntryWeight);
+		const double ReleaseTravelSpeed = FMath::Lerp(108.0, 164.0, FMath::SmoothStep(0.20, 1.0, ReleaseProgress));
+		const double MaxTravel = FMath::Lerp(PistolAutoReloadWristTravelSpeed, ReleaseTravelSpeed,
+			static_cast<double>(WorkwearAutoReloadTravelCorrection));
+		return PreviousWristLocationInGun + LimitReloadDisplacement(
+			HandStep, WorkwearWristVelocity, MaxTravel * DeltaTime);
+	}
+
+	FQuat SmoothWorkwearAutoReloadWristRotation(const FQuat& WristRotationInGun, double DeltaTime)
+	{
+		const FQuat PreviousRotation = PreviousAutoReloadWristInGun.GetRotation();
+		FQuat RotationError = (WristRotationInGun * PreviousRotation.Inverse()).GetNormalized();
+		RotationError.EnforceShortestArcWith(FQuat::Identity);
+		FVector RotationAxis;
+		double RotationAngle;
+		RotationError.ToAxisAndAngle(RotationAxis, RotationAngle);
+		const FVector AngularStep = FollowReloadMotion(FVector::ZeroVector, RotationAxis * RotationAngle,
+			WorkwearWristAngularVelocity, DeltaTime);
+		// 긴 프레임에서도 그립을 놓은 손목의 회전량을 제한함
+		const double ReleaseRotationTime = FMath::Min(DeltaTime, 1.0 / 40.0);
+		const double MaxRotation = FMath::DegreesToRadians(FMath::Lerp(
+			PistolAutoReloadWristRotationSpeed * DeltaTime,
+			WorkwearAutoReloadWristPeakSpeed * ReleaseRotationTime,
+			static_cast<double>(WorkwearAutoReloadWristWeight)));
+		const FVector RotationStep = LimitReloadDisplacement(AngularStep, WorkwearWristAngularVelocity, MaxRotation);
+		return FQuat(
+			RotationStep.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector), RotationStep.Size()) * PreviousRotation;
+	}
+
+	void SmoothWorkwearAutoReload(FCompactPose& Pose, const FCompactPoseBoneIndex (&Bones)[3])
+	{
+		const FCompactPoseBoneIndex Gun = Pose.GetBoneContainer().MakeCompactPoseIndex(FMeshPoseBoneIndex(GunTargetIndex));
+		const double DeltaTime = FMath::Clamp(static_cast<double>(GetDeltaSeconds()), 0.0, 1.0 / 30.0);
+		if (Gun.GetInt() == INDEX_NONE || DeltaTime <= UE_SMALL_NUMBER)
+		{
+			return;
+		}
+
+		FCSPose<FCompactPose> ComponentPose;
+		ComponentPose.InitPose(Pose);
+		const FTransform GunTransform = ComponentPose.GetComponentSpaceTransform(Gun);
+		const FTransform& Upper = ComponentPose.GetComponentSpaceTransform(Bones[0]);
+		const FTransform& Lower = ComponentPose.GetComponentSpaceTransform(Bones[1]);
+		const FTransform& Wrist = ComponentPose.GetComponentSpaceTransform(Bones[2]);
+		const FVector UpperSegment = Lower.GetLocation() - Upper.GetLocation();
+		const FVector Forearm = Wrist.GetLocation() - Lower.GetLocation();
+		const FTransform WristInGun = Wrist.GetRelativeTransform(GunTransform);
+		const FVector HandTarget = SmoothWorkwearAutoReloadWristLocation(WristInGun.GetLocation(), DeltaTime);
+		const FVector Shoulder = Upper.GetLocation();
+		const FVector FilteredWrist = GunTransform.TransformPosition(HandTarget);
+
+		// 보간한 팔꿈치 굽힘에서 도달 거리를 구해 손과 어깨를 따로 보정할 때 굽힘이 커지는 것을 막음
+		const bool bFinishingArmReturn = WorkwearAutoReloadArmTail > 0.0f;
+		const double BendSpeed = bFinishingArmReturn ? 160.0 : 255.0;
+		constexpr double MaxBendFrameTime = 1.0 / 55.0;
+		const double MaxBendStep = FMath::DegreesToRadians(BendSpeed * FMath::Min(DeltaTime, MaxBendFrameTime));
+		const double GraphBend = GetAutoReloadBend(Shoulder, Lower.GetLocation(), Wrist.GetLocation());
+		const double BendTarget = FollowReloadMotion(PreviousAutoReloadElbowAngle, GraphBend,
+			WorkwearElbowBendVelocity, DeltaTime);
+		const double BendError = BendTarget - PreviousAutoReloadElbowAngle;
+		const double BendScale = 1.0 / FMath::Sqrt(1.0 + FMath::Square(BendError / MaxBendStep));
+		WorkwearElbowBendVelocity *= BendScale;
+		const double Bend = PreviousAutoReloadElbowAngle + BendError * BendScale;
+		// 손목이 그립 소켓을 따라가는 동안 팔꿈치도 그래프 자세에 서서히 합류함
+		const double ArmReturnAlpha = bReloading || bFinishingArmReturn
+			? 0.0 : FMath::SmoothStep(0.38, 0.975, static_cast<double>(AppliedAimAlpha));
+		const double AppliedBend = FMath::Lerp(Bend, GraphBend, ArmReturnAlpha);
+		const double Reach = FMath::Sqrt(FMath::Max(0.0, UpperSegment.SizeSquared() + Forearm.SizeSquared() -
+			2.0 * UpperSegment.Size() * Forearm.Size() * FMath::Cos(AppliedBend)));
+		const FVector Span = FilteredWrist - Shoulder;
+		const FVector ReachDirection = Span.GetSafeNormal(
+			UE_SMALL_NUMBER, (Wrist.GetLocation() - Shoulder).GetSafeNormal());
+		const double ReachError = Span.Size() - Reach;
+		// 팔 길이로 부족한 거리는 어깨로 보완하고 과도한 이동은 완만하게 제한함
+		constexpr double MaxShoulderOffset = 6.0;
+		const double SoftShoulderTravel = ReachError / FMath::Sqrt(1.0 + FMath::Square(ReachError / MaxShoulderOffset));
+		// 총이 조준 자세로 올라오기 시작할 때부터 어깨 보정을 늘려 손목의 그립 복귀 경로를 유지함
+		const double GripReturnAlpha = bReloading ? 0.0 : FMath::SmoothStep(0.0, 0.26, static_cast<double>(AppliedAimAlpha));
+		const double ShoulderTravel = FMath::Lerp(SoftShoulderTravel, ReachError, GripReturnAlpha);
+		const FVector ShoulderOffset = ReachDirection * ShoulderTravel;
+		const FVector Hand = Shoulder + ShoulderOffset + ReachDirection * Reach;
+
+		const FQuat HandRotation = SmoothWorkwearAutoReloadWristRotation(WristInGun.GetRotation(), DeltaTime);
+
+		// 직전 팔꿈치 방향을 현재 IK 평면으로 옮긴 뒤 회전량을 보간함
+		const FVector ReachInGun = GunTransform.InverseTransformVectorNoScale(ReachDirection);
+		const FVector PreviousWristLocationInGun = PreviousAutoReloadWristInGun.GetLocation();
+		const FVector PreviousReach = (PreviousWristLocationInGun - PreviousAutoReloadShoulderInGun).GetSafeNormal(
+			UE_SMALL_NUMBER, ReachInGun);
+		const FVector UpperInGun = GunTransform.InverseTransformVectorNoScale(UpperSegment);
+		const FVector DesiredPole = FVector::VectorPlaneProject(UpperInGun, ReachInGun).GetSafeNormal();
+		const FVector LastElbowPole = FVector::VectorPlaneProject(
+			PreviousAutoReloadElbowInGun - PreviousAutoReloadShoulderInGun, PreviousReach).GetSafeNormal();
+		const FVector TransportedPole = FQuat::FindBetweenNormals(PreviousReach, ReachInGun).RotateVector(LastElbowPole);
+		const FVector PreviousPole = TransportedPole.GetSafeNormal(UE_SMALL_NUMBER, DesiredPole);
+		const double PoleAngle = FMath::Atan2(FVector::DotProduct(ReachInGun, FVector::CrossProduct(PreviousPole, DesiredPole)),
+			FVector::DotProduct(PreviousPole, DesiredPole));
+		const double AngularTravel = FollowReloadMotion(0.0, PoleAngle, WorkwearElbowPoleVelocity, DeltaTime);
+		const double MaxPoleSpeed = bFinishingArmReturn ? 160.0 : 220.0;
+		const double MaxPoleStep = FMath::DegreesToRadians(MaxPoleSpeed) * FMath::Min(DeltaTime, MaxBendFrameTime);
+		const double PoleScale = 1.0 / FMath::Sqrt(1.0 + FMath::Square(AngularTravel / MaxPoleStep));
+		WorkwearElbowPoleVelocity *= PoleScale;
+		const double PoleTravel = FMath::Lerp(AngularTravel * PoleScale, PoleAngle, ArmReturnAlpha);
+		const FVector PoleTarget = FQuat(ReachInGun, PoleTravel).RotateVector(PreviousPole);
+		const FVector ElbowPole = Shoulder + ShoulderOffset + GunTransform.TransformVectorNoScale(PoleTarget) * UpperSegment.Size();
+		const FQuat AppliedRotation = GunTransform.TransformRotation(HandRotation).GetNormalized();
+		const FVector Elbow = ApplyPistolReloadArmTarget(Pose, ComponentPose, Bones,
+			Hand, AppliedRotation, ElbowPole, ShoulderOffset);
+		if (bFinishingArmReturn)
+		{
+			// 화면의 손목과 팔꿈치가 그래프 자세에 합류하면 보정을 종료함
+			bWorkwearAutoReloadArmCaughtUp = FVector::DistSquared(Elbow, Lower.GetLocation()) <= FMath::Square(0.2) &&
+				FVector::DistSquared(Hand, Wrist.GetLocation()) <= FMath::Square(0.1) &&
+				AppliedRotation.AngularDistance(Wrist.GetRotation()) <= FMath::DegreesToRadians(1.0);
+		}
+	}
+
 	void LimitAutoReloadWristStep(FCompactPose& Pose, const FCompactPoseBoneIndex (&Bones)[3])
 	{
 		const FCompactPoseBoneIndex Gun = Pose.GetBoneContainer().MakeCompactPoseIndex(FMeshPoseBoneIndex(GunTargetIndex));
@@ -954,9 +1346,24 @@ private:
 		const FTransform Wrist = ComponentPose.GetComponentSpaceTransform(Bones[2]);
 		const FTransform PreviousWrist = PreviousAutoReloadWristInGun * GunTransform;
 		const double StepTime = FMath::Clamp(static_cast<double>(GetDeltaSeconds()), 0.0, 1.0 / 30.0);
-		const double MaxTravel = PistolAutoReloadWristTravelSpeed * StepTime;
+		double MaxTravel = PistolAutoReloadWristTravelSpeed * StepTime;
 		const double MaxAngle = FMath::DegreesToRadians(PistolAutoReloadWristRotationSpeed * StepTime);
 		const FVector Travel = Wrist.GetLocation() - PreviousWrist.GetLocation();
+		if (WorkwearAutoReloadTravelCorrection > 0.0f && StepTime > UE_SMALL_NUMBER)
+		{
+			const double SoftStep = WorkwearPistolAutoReloadTravelSoftSpeed * StepTime;
+			const double TravelSize = Travel.Size();
+			const double Excess = TravelSize - SoftStep;
+			if (Excess > 0.0)
+			{
+				// 그립 이탈 중 짧은 이동은 유지하고 큰 이동만 완만하게 제한한다.
+				// 탄창에 이르기 전 재장전 자세에 합류하도록 몽타주 시간으로 제한을 해제한다.
+				const double Headroom = (WorkwearPistolAutoReloadTravelSpeed - WorkwearPistolAutoReloadTravelSoftSpeed) * StepTime;
+				const double SoftLimitedTravel = SoftStep + Headroom * (1.0 - FMath::Exp(-Excess / Headroom));
+				const double OriginalStep = FMath::Min(MaxTravel, TravelSize);
+				MaxTravel = FMath::Lerp(OriginalStep, SoftLimitedTravel, static_cast<double>(WorkwearAutoReloadTravelCorrection));
+			}
+		}
 		const double Angle = PreviousWrist.GetRotation().AngularDistance(Wrist.GetRotation());
 		FQuat HandRotation = Wrist.GetRotation();
 		bool bAdjustRotation = false;
@@ -971,6 +1378,19 @@ private:
 				const double DampedStep = SuitMaxAngle * FollowAngle / FMath::Sqrt(FMath::Square(SuitMaxAngle) + FMath::Square(FollowAngle));
 				RotationStep = FMath::Lerp(RotationStep, DampedStep, static_cast<double>(SuitAutoReloadWristDamping));
 			}
+			else if (WorkwearAutoReloadWristWeight > 0.0f && StepTime > UE_SMALL_NUMBER)
+			{
+				// 작업복이 그립을 놓은 뒤 빠르게 도는 손목만 직전 표시 자세에서 이어간다.
+				const double SoftAngle = FMath::DegreesToRadians(WorkwearAutoReloadWristSoftSpeed * StepTime);
+				const double Excess = Angle - SoftAngle;
+				if (Excess > 0.0)
+				{
+					const double Headroom = FMath::DegreesToRadians(
+						(WorkwearAutoReloadWristPeakSpeed - WorkwearAutoReloadWristSoftSpeed) * StepTime);
+					const double SoftStep = SoftAngle + Headroom * (1.0 - FMath::Exp(-Excess / Headroom));
+					RotationStep = FMath::Lerp(RotationStep, SoftStep, static_cast<double>(WorkwearAutoReloadWristWeight));
+				}
+			}
 			bAdjustRotation = RotationStep < Angle;
 			if (bAdjustRotation)
 			{
@@ -980,10 +1400,66 @@ private:
 
 		// 그립과 몽타주가 손을 넘겨주는 프레임도 직전 화면의 손목에서 이어간다.
 		const FTransform Elbow = ComponentPose.GetComponentSpaceTransform(Bones[1]);
-		if (Travel.SizeSquared() > FMath::Square(MaxTravel))
+		const bool bLimitTravel = Travel.SizeSquared() > FMath::Square(MaxTravel);
+		FVector HandTarget = bLimitTravel
+			? PreviousWrist.GetLocation() + Travel.GetClampedToMaxSize(MaxTravel) : Wrist.GetLocation();
+		FVector ElbowTarget = Elbow.GetLocation();
+		FVector ShoulderOffset = FVector::ZeroVector;
+		const double ElbowWeight = FMath::Max(WorkwearAutoReloadElbowWeight, SuitAutoReloadElbowWeight);
+		if (ElbowWeight > KINDA_SMALL_NUMBER && StepTime > UE_SMALL_NUMBER)
 		{
-			const FVector HandTarget = PreviousWrist.GetLocation() + Travel.GetClampedToMaxSize(MaxTravel);
-			ApplyPistolReloadArmTarget(Pose, ComponentPose, Bones, HandTarget, HandRotation, Elbow.GetLocation(), FVector::ZeroVector);
+			// 재장전 진입과 그립 복귀 때 화면에 표시된 굽힘과 팔꿈치 방향을 이어감
+			const FVector Shoulder = ComponentPose.GetComponentSpaceTransform(Bones[0]).GetLocation();
+			const FVector PreviousElbow = GunTransform.TransformPosition(PreviousAutoReloadElbowInGun);
+			const FVector ElbowTravel = ElbowTarget - PreviousElbow;
+			constexpr double ElbowTravelSpeed = 140.0;
+			constexpr double WorkwearElbowBendSpeed = 240.0;
+			constexpr double SuitElbowBendSpeed = 285.0;
+			const bool bSuitHandoff = SuitAutoReloadElbowWeight > KINDA_SMALL_NUMBER;
+			const double ElbowBendSpeed = bSuitHandoff ? SuitElbowBendSpeed : WorkwearElbowBendSpeed;
+			const double BendStepTime = bSuitHandoff ? StepTime : FMath::Min(StepTime, 1.0 / 55.0);
+			constexpr double MaxShoulderOffset = 5.0;
+			ElbowTarget = FMath::Lerp(ElbowTarget, PreviousElbow + ElbowTravel.GetClampedToMaxSize(ElbowTravelSpeed * StepTime),
+				ElbowWeight);
+
+			// 손목 이동 제한이 반영된 목표 위치를 기준으로 굽힘을 계산함
+			const double UpperLength = FVector::Distance(Shoulder, Elbow.GetLocation());
+			const double LowerLength = FVector::Distance(Elbow.GetLocation(), Wrist.GetLocation());
+			const FVector ShoulderToHand = HandTarget - Shoulder;
+			const double Span = FMath::Square(UpperLength) + FMath::Square(LowerLength);
+			const double SpanScale = 2.0 * UpperLength * LowerLength;
+			if (SpanScale > UE_SMALL_NUMBER)
+			{
+				const double Bend = FMath::Acos(FMath::Clamp((Span - ShoulderToHand.SizeSquared()) / SpanScale, -1.0, 1.0));
+				const double MaxBendStep = FMath::DegreesToRadians(ElbowBendSpeed * BendStepTime);
+				const double BendDelta = Bend - PreviousAutoReloadElbowAngle;
+				const double RelativeStep = BendDelta / MaxBendStep;
+				const double LimitedBend = bSuitHandoff
+					? PreviousAutoReloadElbowAngle + FMath::Clamp(BendDelta, -MaxBendStep, MaxBendStep)
+					: PreviousAutoReloadElbowAngle + BendDelta / FMath::Sqrt(1.0 + FMath::Square(RelativeStep));
+				if (!FMath::IsNearlyEqual(Bend, LimitedBend))
+				{
+					const double Reach = FMath::Sqrt(FMath::Max(0.0, Span - SpanScale * FMath::Cos(LimitedBend)));
+					const double Offset = FMath::Clamp(ShoulderToHand.Size() - Reach, -MaxShoulderOffset, MaxShoulderOffset);
+					const FVector ReachDirection = ShoulderToHand.GetSafeNormal();
+					const double AppliedOffset = Offset * ElbowWeight;
+					ShoulderOffset = ReachDirection * AppliedOffset;
+					// 그립을 놓기 시작하면 어깨 보정 후 남은 도달 거리를 손 위치에서 보완함
+					const double ReleasedGrip = 1.0 - PistolAutoReloadEntryWeight;
+					const double ReleaseWeight = bSuitHandoff
+						? (bReloading ? FMath::SmoothStep(0.15, 0.65, ReleasedGrip) * ElbowWeight : 0.0)
+						: FMath::SmoothStep(0.18, 0.74, ReleasedGrip) * WorkwearAutoReloadTravelCorrection;
+					const double MaxFreeHandReachCorrection = bSuitHandoff ? 3.0 : 5.0;
+					const double ReachError = ShoulderToHand.Size() - Reach - AppliedOffset;
+					HandTarget -= ReachDirection * FMath::Clamp(ReachError,
+						-MaxFreeHandReachCorrection, MaxFreeHandReachCorrection) * ReleaseWeight;
+				}
+			}
+		}
+		if (!HandTarget.Equals(Wrist.GetLocation(), KINDA_SMALL_NUMBER) || !ShoulderOffset.IsNearlyZero() ||
+			!ElbowTarget.Equals(Elbow.GetLocation(), KINDA_SMALL_NUMBER))
+		{
+			ApplyPistolReloadArmTarget(Pose, ComponentPose, Bones, HandTarget, HandRotation, ElbowTarget, ShoulderOffset);
 		}
 		else if (bAdjustRotation)
 		{
@@ -1037,7 +1513,10 @@ private:
 		{
 			// 같은 진행률로 위치와 회전을 넘기고 최종 IK가 자리 잡으면 그래프에 합류함
 			const FTransform& AimGrip = bAutoReloadAimGrip ? PistolAutoReloadGrip->WristInGun : WorkwearAimGripInGun;
-			const FVector GripLocation = GunTransform.TransformPosition(AimGrip.GetLocation());
+			// 발사 직전 손목에는 시점과 팔 보정이 남아 있어 복귀 위치는 ADS와 같은 그립 소켓을 사용함
+			const FVector GripInGunSpace = bAutoReloadAimGrip && !WorkwearAimGripLocationInGun.IsNearlyZero()
+				? WorkwearAimGripLocationInGun : AimGrip.GetLocation();
+			const FVector GripLocation = GunTransform.TransformPosition(GripInGunSpace);
 			const FQuat GripRotation = GunTransform.TransformRotation(AimGrip.GetRotation());
 			const FQuat StartRotation = GunTransform.TransformRotation(WorkwearReloadWristRotationInGun);
 			HandTarget = FMath::Lerp(GunTransform.TransformPosition(WorkwearReloadWristInGun), GripLocation, Progress);
@@ -1049,7 +1528,7 @@ private:
 		ApplyPistolReloadArmTarget(Pose, ComponentPose, Bones, HandTarget, HandRotation, ElbowTarget, FVector::ZeroVector);
 	}
 
-	static void ApplyPistolReloadArmTarget(FCompactPose& Pose, FCSPose<FCompactPose>& ComponentPose,
+	static FVector ApplyPistolReloadArmTarget(FCompactPose& Pose, FCSPose<FCompactPose>& ComponentPose,
 		const FCompactPoseBoneIndex (&Bones)[3], const FVector& HandTarget, const FQuat& HandRotation,
 		const FVector& ElbowTarget, const FVector& ShoulderOffset)
 	{
@@ -1074,6 +1553,7 @@ private:
 		SolvedHand.SetLocation(SolvedWrist);
 		SolvedHand.SetRotation(HandRotation);
 		Pose[Bones[2]] = SolvedHand.GetRelativeTransform(Lower);
+		return SolvedElbow;
 	}
 
 	void CorrectSprintReturnGrip(FCompactPose& Pose, FCompactPoseBoneIndex UpperArm, FCompactPoseBoneIndex Wrist)
@@ -1310,8 +1790,19 @@ private:
 	TOptional<FPistolAutoReloadGrip> PistolAutoReloadGrip;
 	float PistolAutoReloadEntryWeight = 0.0f;
 	float PistolAutoReloadWristWeight = 0.0f;
+	float WorkwearAutoReloadTravelCorrection = 0.0f;
+	float WorkwearAutoReloadWristWeight = 0.0f;
 	bool bAutoReloadProceduralActive = false;
 	bool bLimitAutoReloadWristStep = false;
+	static constexpr float WorkwearAutoReloadArmTailDuration = 0.65f;
+	bool bWorkwearAutoReloadArmCaughtUp = false;
+	float WorkwearAutoReloadArmTail = 0.0f;
+	bool bHadWorkwearAutoReloadGrip = false;
+	bool bSmoothWorkwearAutoReload = false;
+	FVector WorkwearWristVelocity = FVector::ZeroVector;
+	double WorkwearElbowPoleVelocity = 0.0;
+	double WorkwearElbowBendVelocity = 0.0;
+	FVector WorkwearWristAngularVelocity = FVector::ZeroVector;
 	float SuitAutoReloadWristDamping = 0.0f;
 	FTransform PreviousAutoReloadWristInGun = FTransform::Identity;
 	int32 MeshBoneIndices[3] = {};
@@ -1329,11 +1820,17 @@ private:
 	FVector WorkwearReloadWristInGun = FVector::ZeroVector;
 	FQuat WorkwearReloadWristRotationInGun = FQuat::Identity;
 	FTransform WorkwearAimGripInGun = FTransform::Identity;
+	FVector WorkwearAimGripLocationInGun = FVector::ZeroVector;
 	int32 WorkwearGripReturnMontageId = INDEX_NONE;
 	float WorkwearReloadGripGraphWeight = 1.0f;
 	FVector WorkwearReloadElbowInGun = FVector::ZeroVector;
 	FVector WorkwearReloadGripOffset = FVector::ZeroVector;
 	FVector WorkwearReloadDepthOffset = FVector::ZeroVector;
+	double PistolIronSightHeight = 0.0;
+	int32 WorkwearIronSightHandIndex = INDEX_NONE;
+	float WorkwearIronSightWeight = 0.0f;
+	FVector WorkwearIronSightInHand = FVector::ZeroVector;
+	FVector WorkwearIronSightViewInArms = FVector::ZeroVector;
 	FVector WorkwearReloadDepthAxis = FVector::ForwardVector;
 	FVector WorkwearReloadWeaponPivotInGun = FVector::ZeroVector;
 	FVector WorkwearReloadFarthestPivot = FVector::ZeroVector;
@@ -1348,6 +1845,12 @@ private:
 	float SprintReturnThumbWeight = 0.0f;
 	float AppliedHandoffStrength = 0.0f;
 	float PreviousHandoffStrength = 0.0f;
+	FVector PreviousAutoReloadShoulderInGun = FVector::ZeroVector;
+	FVector PreviousAutoReloadElbowInGun = FVector::ZeroVector;
+	double PreviousAutoReloadElbowAngle = 0.0;
+	float WorkwearAutoReloadElbowWeight = 0.0f;
+	float SuitAutoReloadElbowWeight = 0.0f;
+	float SuitAutoReloadElbowEntryWeight = 0.0f;
 	float AppliedAimAlpha = 0.0f;
 	float PreviousAimAlpha = 0.0f;
 	float ReloadHandoffTime = -1.0f;
@@ -1630,6 +2133,18 @@ void UShooterFirstPersonAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	bIsReloading = CachedShooterCharacter->IsReloading();
 	bIsEquipping = CachedShooterCharacter->GetActionLock() == EShooterActionLock::Equip;
 	bIsDead = CachedShooterCharacter->IsDead();
+	const ARangedWeaponBase* AwaitingReloadPistol = !ViewModelProceduralRuntime.bIsReloading &&
+		!CachedShooterCharacter->HasAuthority() &&
+		CurrentWeaponType == EWeaponType::Pistol ? Cast<ARangedWeaponBase>(CurrentWeapon) : nullptr;
+	if (AwaitingReloadPistol && AwaitingReloadPistol->GetCurrentAmmo() == 0)
+	{
+		// 탄약은 승인 전에 복제될 수 있다. 조준 블렌드가 사라지기 전에 그립을 보관한다.
+		FShooterFirstPersonAnimProxy& Proxy = GetProxyOnGameThread<FShooterFirstPersonAnimProxy>();
+		if (!Proxy.HasCapturedPistolAutoReloadGrip())
+		{
+			Proxy.CapturePistolAutoReloadGrip(*this, true);
+		}
+	}
 	AimPitch = FRotator::NormalizeAxis(CachedShooterCharacter->GetBaseAimRotation().Pitch);
 
 	bIsFalling = CharacterMovement->IsFalling();
@@ -1827,9 +2342,11 @@ void UShooterFirstPersonAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	const bool bSuitRifle = CurrentWeaponType == EWeaponType::Rifle && CachedPresentation == EShooterPresentation::Suit;
 	if (bSuitPistol && bIsReloading && !ViewModelProceduralRuntime.bIsReloading)
 	{
-		// 리슨 서버에서는 수동 요청도 자동 요청 ID를 쓸 수 있으므로 진입 시 남은 탄으로 구분한다.
+		// 클라이언트에서는 승인과 탄약 복제의 도착 순서가 다를 수 있어 요청 종류를 먼저 확인한다.
+		const UShooterCombatComponent* Combat = CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>();
 		const ARangedWeaponBase* RangedWeapon = Cast<ARangedWeaponBase>(CurrentWeapon);
-		bSuitPistolManualReload = RangedWeapon && RangedWeapon->GetCurrentAmmo() > 0;
+		bSuitPistolManualReload = Combat && (!Combat->IsAutoReloadRequestActive() ||
+			(CachedShooterCharacter->HasAuthority() && RangedWeapon && RangedWeapon->GetCurrentAmmo() > 0));
 	}
 	const FAnimMontageInstance* ReloadInstance = (bSuitPistol || bSuitRifle) && bReloadProceduralActive && ReloadMontage
 		? GetActiveInstanceForMontage(ReloadMontage) : nullptr;
@@ -1895,7 +2412,10 @@ void UShooterFirstPersonAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		ViewModelReloadPoseAlpha = FMath::Lerp(SuitReloadEntry.StartPose, 1.0f, Progress);
 		ViewModelReloadIKBlendAlpha = FMath::Lerp(SuitReloadEntry.StartIK, 1.0f, Progress);
 	}
-	else if (SuitReloadEntry.StartAutoAim > KINDA_SMALL_NUMBER && CachedShooterCharacter->IsAimInputHeld())
+	else if (bSuitPistol && ReloadInstance && !bSuitPistolManualReload &&
+		CachedShooterCharacter->IsAimInputHeld() &&
+		(SuitReloadEntry.StartAutoAim > KINDA_SMALL_NUMBER ||
+			GetProxyOnGameThread<FShooterFirstPersonAnimProxy>().CanUsePistolAutoReloadGrip(ReloadInstance->GetInstanceID())))
 	{
 		// 정지 ADS 자동 재장전은 총의 자세와 왼손의 그립을 같은 시간에 넘긴다.
 		const float Progress = FMath::SmoothStep(0.0f, WorkwearPistolReloadEntryDuration, SuitReloadEntry.Elapsed);
@@ -3105,7 +3625,12 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralValues(float De
 		? CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>() : nullptr;
 	const bool bPistolAutoReloadFromAim = Combat && Combat->IsAutoReloadRequestActive();
 	// 자동 재장전 승인은 탄약 복제보다 먼저 도착할 수 있다. 그립 해제는 재장전 IK에서만 처리한다.
-	const float LeftHandFirePoseAlpha = bPistolAutoReloadFromAim
+	// 마지막 발 반동이 승인보다 먼저 오면 재장전 시작까지 조준 그립을 유지한다.
+	const ARangedWeaponBase* AimPistol = CurrentWeaponType == EWeaponType::Pistol &&
+		!bIsReloading && CachedShooterCharacter && CachedShooterCharacter->IsAimInputHeld()
+		? Cast<ARangedWeaponBase>(CurrentWeapon) : nullptr;
+	const bool bHoldLastRoundAimGrip = AimPistol && AimPistol->ShouldHoldLastRoundAimGrip();
+	const float LeftHandFirePoseAlpha = bPistolAutoReloadFromAim || bHoldLastRoundAimGrip
 		? 0.0f : FMath::Clamp(ViewModelFireIKAlpha, 0.0f, 1.0f);
 
 	const float LeftHandActionIKAlphaScale =
@@ -3547,6 +4072,18 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralRuntime(float D
 		RuntimeAimAlpha = FMath::FInterpConstantTo(
 			PreviousRuntimeAimAlpha, TargetAimAlpha, DeltaSeconds, AimBlendSpeed);
 	}
+	const bool bSuitPistol = bIsPistol && CachedPresentation == EShooterPresentation::Suit;
+	const bool bSmoothPistolAutoReloadAim = bIsPistol &&
+		(bSuitPistol || CachedPresentation == EShooterPresentation::PreSuit) &&
+		bIsAiming && bCanBlendPistolAimWithSprint && CachedShooterCharacter &&
+		CachedShooterCharacter->IsAimInputHeld() && WallOffsetAlpha <= KINDA_SMALL_NUMBER &&
+		GetProxyOnGameThread<FShooterFirstPersonAnimProxy>().HasActivePistolAutoReloadGrip();
+	if (bSmoothPistolAutoReloadAim && RuntimeAimAlpha > PreviousRuntimeAimAlpha)
+	{
+		// Sprint 자세가 풀릴 때 총과 왼손 그립에 같은 ADS 알파를 적용함
+		RuntimeAimAlpha = GetPistolAutoReloadAimAlpha(
+			PreviousRuntimeAimAlpha, RuntimeAimAlpha, DeltaSeconds, bSuitPistol);
+	}
 	// 실제 적용된 ADS 블렌드를 기준으로 Sprint 자세를 줄여 조준 의도가 먼저 들어오는 구간을 처리
 	const float AppliedAimWeight = bRifleReturningToSprint ? 1.0f : FMath::Max(PistolLookUpAlpha, PistolLookDownAimAlpha);
 	const float AimAlphaForSprintGate = FMath::Lerp(ViewModelAimAlpha, RuntimeAimAlpha, AppliedAimWeight);
@@ -3577,7 +4114,7 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralRuntime(float D
 	{
 		bWorkwearReloadAimReturn = bWorkwearReloadAimReturn && bCanEaseReloadAimReturn &&
 			RenderedAimAlpha > KINDA_SMALL_NUMBER && RenderedAimAlpha < ReloadAimReturnEndAlpha;
-		if (bWorkwearReloadAimReturn)
+		if (bWorkwearReloadAimReturn && !bSmoothPistolAutoReloadAim)
 		{
 			// 조준을 유지한 재장전 직후에는 총이 움직이기 시작하는 속도를 낮추고 ADS 90%에서 기존 자세에 합류한다.
 			const float Remaining = 1.0f - RenderedAimAlpha / ReloadAimReturnEndAlpha;
@@ -3963,16 +4500,16 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralRuntime(float D
 	const float LeftHandActionIKAlpha = ReloadIKCrossfadeAlpha;
 	const FVector ReloadActionGripOffsetLoc = WeaponValues.LeftHandReloadGripOffsetLoc + WallActionHandFollowLoc;
 	const FRotator ReloadActionGripOffsetRot = WeaponValues.LeftHandReloadGripOffsetRot + WallActionHandFollowRot;
-	const bool bAtSuitPistolAimGrip = CurrentWeaponType == EWeaponType::Pistol &&
-		CachedPresentation == EShooterPresentation::Suit && !bIsReloading && !bIsEquipping &&
-		bIsAiming && ClampedAimAlpha >= ReloadAimReturnEndAlpha;
+	const bool bAtPistolAimGrip = CurrentWeaponType == EWeaponType::Pistol &&
+		(CachedPresentation == EShooterPresentation::Suit || CachedPresentation == EShooterPresentation::PreSuit) &&
+		!bIsReloading && !bIsEquipping && bIsAiming && ClampedAimAlpha >= ReloadAimReturnEndAlpha;
 	if (ReloadIKCrossfadeAlpha > KINDA_SMALL_NUMBER)
 	{
 		LastLeftHandActionGripOffsetLoc = ReloadActionGripOffsetLoc;
 		LastLeftHandActionGripOffsetRot = ReloadActionGripOffsetRot;
 	}
 	// 조준 그립으로 이미 복귀했으면 남은 재장전 알파가 끝날 때 보정을 다시 넣지 않음
-	if (!bAtSuitPistolAimGrip &&
+	if (!bAtPistolAimGrip &&
 		PreviousLeftHandActionIKAlpha > KINDA_SMALL_NUMBER && LeftHandActionIKAlpha <= KINDA_SMALL_NUMBER)
 	{
 		ViewModelLeftHandActionReturnGripOffsetLoc =
@@ -4063,8 +4600,20 @@ void UShooterFirstPersonAnimInstance::UpdateFirstPersonProceduralRuntime(float D
 			// Sprint 자세가 풀리는 동안 작업복 손목이 그립을 따라갈 시간을 확보
 			const float GripReleaseSpeed = WeaponValues.ReloadBlendOutSpeed *
 				FMath::Lerp(1.0f, 0.25f, ViewModelSprintAlpha);
-			RuntimeLeftHandIKAlpha = FMath::FInterpTo(ViewModelProceduralRuntime.LeftHandFinalIKAlpha,
-				RuntimeLeftHandIKAlpha, DeltaSeconds, GripReleaseSpeed);
+			const UShooterCombatComponent* Combat = CachedShooterCharacter
+				? CachedShooterCharacter->FindComponentByClass<UShooterCombatComponent>() : nullptr;
+			if (Combat && Combat->IsAutoReloadRequestActive() && CachedShooterCharacter->IsAimInputHeld())
+			{
+				const float ReleaseWeight = 1.0f - FMath::Exp(
+					-GripReleaseSpeed * WorkwearAutoReloadAimGripReleaseRateScale * DeltaSeconds);
+				RuntimeLeftHandIKAlpha = FMath::Lerp(ViewModelProceduralRuntime.LeftHandFinalIKAlpha,
+					RuntimeLeftHandIKAlpha, ReleaseWeight);
+			}
+			else
+			{
+				RuntimeLeftHandIKAlpha = FMath::FInterpTo(ViewModelProceduralRuntime.LeftHandFinalIKAlpha,
+					RuntimeLeftHandIKAlpha, DeltaSeconds, GripReleaseSpeed);
+			}
 		}
 		else if (CachedPresentation == EShooterPresentation::Suit)
 		{
