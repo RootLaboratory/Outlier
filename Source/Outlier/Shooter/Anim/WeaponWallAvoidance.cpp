@@ -97,33 +97,25 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 
 	const bool bValidClearance = ClearanceProbe.bValid && !ClearanceProbe.View.ContainsNaN()
 		&& !ClearanceProbe.Muzzle.ContainsNaN() && ClearanceProbe.MuzzleForward.IsNormalized();
-	const auto IsViewPathBlocked = [&]()
-	{
-		return HasWallPathObstruction(*World, ClearanceProbe.View,
-			ClearanceProbe.View + Forward * FMath::Max(TraceDistance, ClearanceRayRadius), ClearanceRayRadius, Params);
-	};
-	const bool bMuzzlePathBlocked = bValidClearance
-		&& (HasWallPathObstruction(*World, ClearanceProbe.View, ClearanceProbe.Muzzle, ClearanceRayRadius, Params)
-			|| HasWallPathObstruction(*World, ClearanceProbe.Muzzle,
-				ClearanceProbe.Muzzle + ClearanceProbe.MuzzleForward * FMath::Max(MuzzleBlockTraceDistance, ClearanceRayRadius),
-				ClearanceRayRadius, Params));
-	// 기존 좌우 Lean 해제는 시점과 총구 경로만 사용한다. 총열 반경은 아래 상하 해제에만 사용한다.
-	const bool bLeanPathClear = bValidClearance && ClearanceProbe.bLeaning && !bMuzzlePathBlocked && !IsViewPathBlocked();
+	const bool bMuzzleFrontBlocked = bValidClearance
+		&& HasWallPathObstruction(*World, ClearanceProbe.Muzzle,
+			ClearanceProbe.Muzzle + ClearanceProbe.MuzzleForward * FMath::Max(MuzzleBlockTraceDistance, ClearanceRayRadius),
+			ClearanceRayRadius, Params);
 	const float ClearanceBarrelLength = FMath::Max(WeaponValues->WallBarrelBlockLength, 0.0f);
 	const float ClearanceBarrelRadius = FMath::Max(WeaponValues->WallBarrelBlockTraceRadius, ClearanceRayRadius);
-	const bool bBarrelPathBlocked = bValidClearance && !bMuzzlePathBlocked && ClearanceBarrelLength > 0.0f
+	const bool bBarrelPathBlocked = bValidClearance && !bMuzzleFrontBlocked && ClearanceBarrelLength > 0.0f
 		&& HasWallPathObstruction(*World, ClearanceProbe.Muzzle,
 			ClearanceProbe.Muzzle - ClearanceProbe.MuzzleForward * ClearanceBarrelLength, ClearanceBarrelRadius, Params);
+	const bool bWeaponPathBlocked = bMuzzleFrontBlocked || bBarrelPathBlocked;
 
-	const FVector Start = bLeanPathClear ? ClearanceProbe.View : DetectionOrigin;
-	if (bLeanPathClear)
+	if (bValidClearance && ClearanceProbe.bLeaning && !bWeaponPathBlocked)
 	{
 		WallMuzzleBlockReleaseHoldTimer = 0.0f;
 	}
 
 	// ── 2. 십자 프로브 스윕 (중앙/상/하/좌/우) ────────────────────────────
 	const FVector BaseTraceStart =
-		Start +
+		DetectionOrigin +
 		Forward * ProbeForwardOffset +
 		Right * ProbeRightOffset +
 		Up * ProbeUpOffset;
@@ -135,7 +127,7 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		bool bHit = false;
 	};
 
-	const auto SweepWallProbe = [&](const FVector& ProbeStart, bool bVerticalOnly = false) -> FWallProbeResult
+	const auto SweepWallProbe = [&](const FVector& ProbeStart) -> FWallProbeResult
 	{
 		FWallProbeResult Result;
 		const FVector ProbeEnd = ProbeStart + Forward * TraceDistance;
@@ -152,9 +144,7 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		// 바닥 필터: 위를 향한 노멀은 벽이 아니다. 앉아서 아래를 볼 때 바닥을
 		// 때려 근접 단계가 켜지면, 그 raw 타깃이 3인칭 union으로 전파돼
 		// 3인칭 상체까지 튄다
-		if (Result.bHit &&
-			(Result.Hit.ImpactNormal.Z > FMath::Clamp(WeaponValues->WallFloorNormalZ, 0.0f, 1.0f)
-				|| (bVerticalOnly && FMath::Abs(Result.Hit.ImpactNormal.Z) < 0.5f)))
+		if (Result.bHit && Result.Hit.ImpactNormal.Z > FMath::Clamp(WeaponValues->WallFloorNormalZ, 0.0f, 1.0f))
 		{
 			Result.bHit = false;
 			Result.Hit = FHitResult();
@@ -168,20 +158,16 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		return Result;
 	};
 
-	// 열린 모서리에서 넓은 좌우·중앙 스윕을 다시 사용하면 옆벽이 자세를 되살린다.
-	// 위아래 검사는 Lean 위치로 옮긴 뒤 실제 총열 공간까지 열려 있는지 확인한다.
-	const FWallProbeResult CenterProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart);
-	FWallProbeResult UpperProbe = SweepWallProbe(BaseTraceStart + Up * VerticalProbeOffset, bLeanPathClear);
-	FWallProbeResult LowerProbe = SweepWallProbe(BaseTraceStart - Up * VerticalProbeOffset, bLeanPathClear);
-	const FWallProbeResult RightProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart + Right * SideProbeOffset);
-	const FWallProbeResult LeftProbe = bLeanPathClear ? FWallProbeResult{} : SweepWallProbe(BaseTraceStart - Right * SideProbeOffset);
-	// 보조 감지를 합성 전에 비워야 Ceiling, TopEdge, 근접 단계와 상하 포즈가 함께 복귀한다.
-	if (bValidClearance && (UpperProbe.bHit || LowerProbe.bHit) && !bMuzzlePathBlocked && !bBarrelPathBlocked
-		&& (ClearanceProbe.bLeaning ? bLeanPathClear : !IsViewPathBlocked()))
-	{
-		UpperProbe = {};
-		LowerProbe = {};
-	}
+	// 회피 전 총구·총열이 막힌 뒤에만 넓은 스윕으로 회피 방향과 강도를 정한다.
+	const FWallProbeResult CenterProbe = bWeaponPathBlocked ? SweepWallProbe(BaseTraceStart) : FWallProbeResult{};
+	const FWallProbeResult UpperProbe = bWeaponPathBlocked
+		? SweepWallProbe(BaseTraceStart + Up * VerticalProbeOffset) : FWallProbeResult{};
+	const FWallProbeResult LowerProbe = bWeaponPathBlocked
+		? SweepWallProbe(BaseTraceStart - Up * VerticalProbeOffset) : FWallProbeResult{};
+	const FWallProbeResult RightProbe = bWeaponPathBlocked
+		? SweepWallProbe(BaseTraceStart + Right * SideProbeOffset) : FWallProbeResult{};
+	const FWallProbeResult LeftProbe = bWeaponPathBlocked
+		? SweepWallProbe(BaseTraceStart - Right * SideProbeOffset) : FWallProbeResult{};
 
 	// ── 3. 경계 판정 ─────────────────────────────────────────────────────
 	// TopEdge: 아래 프로브만 벽을 봄(벽 위 모서리 너머를 조준)
@@ -217,14 +203,14 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 	// 총열(Barrel)은 총구 기준점 뒤쪽 구간을 스윕해서, 조준 레이가 벽을
 	// 비껴가도 벽에 나란히 누운 총열이 감지되게 한다
 	const FVector MuzzleBlockTraceStart =
-		Start +
+		DetectionOrigin +
 		Forward * FMath::Max(WeaponValues->WallMuzzleBlockForwardOffset, 0.0f) +
 		Right * WeaponValues->WallMuzzleBlockRightOffset +
 		Up * WeaponValues->WallMuzzleBlockUpOffset;
 	const FVector MuzzleBlockTraceForward = Forward;
 	FWallProbeResult MuzzleBlockProbe;
 	const FVector MuzzleBlockTraceEnd = MuzzleBlockTraceStart + MuzzleBlockTraceForward * MuzzleBlockTraceDistance;
-	if (!bLeanPathClear && MuzzleBlockTraceDistance > KINDA_SMALL_NUMBER)
+	if (bWeaponPathBlocked && MuzzleBlockTraceDistance > KINDA_SMALL_NUMBER)
 	{
 		MuzzleBlockProbe.bHit = World->SweepSingleByChannel(
 			MuzzleBlockProbe.Hit,
@@ -257,7 +243,7 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 	FWallProbeResult BarrelBlockProbe;
 	const FVector BarrelBlockTraceStart = MuzzleBlockTraceStart - MuzzleBlockTraceForward * BarrelBlockLength;
 	const FVector BarrelBlockTraceEnd = MuzzleBlockTraceStart;
-	if (!bLeanPathClear && BarrelBlockLength > KINDA_SMALL_NUMBER)
+	if (bWeaponPathBlocked && BarrelBlockLength > KINDA_SMALL_NUMBER)
 	{
 		BarrelBlockProbe.bHit = World->SweepSingleByChannel(
 			BarrelBlockProbe.Hit,
@@ -312,7 +298,7 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		? FMath::Max(GetHardStopAlphaFromDistance(BarrelDistanceToMuzzle), BarrelBlockProbe.Alpha * 0.5f)
 		: 0.0f;
 	WallHardStopTargetAlpha = FMath::Max(MuzzleHardStopAlpha, BarrelHardStopAlpha);
-	if ((bMuzzlePathBlocked || bBarrelPathBlocked) && WallMuzzleBlockTargetAlpha <= KINDA_SMALL_NUMBER)
+	if (bWeaponPathBlocked && WallMuzzleBlockTargetAlpha <= KINDA_SMALL_NUMBER)
 	{
 		// 기존 프로브가 놓친 회피 전 총구·총열 차폐도 근접 회피와 서버 사격에 반영한다.
 		WallMuzzleBlockTargetAlpha = 1.0f;
@@ -507,7 +493,7 @@ void FWeaponWallAvoidanceState::Update(UWorld* World, const AActor* Shooter, con
 		);
 		DrawDebugString(
 			World,
-			Start + Forward * 45.0f + Up * 18.0f,
+			DetectionOrigin + Forward * 45.0f + Up * 18.0f,
 			FString::Printf(
 				TEXT("Wall Target U %.2f D %.2f C %.2f S %.2f %.0f M %.2f B %.2f HS %.2f VC %.2f TE %.2f P %.2f PB %.2f\nWall Blend U %.2f D %.2f C %.2f S %.2f %.2f M %.2f HS %.2f HSS %.2f VC %.2f TE %.2f"),
 				WallUpTargetAlpha,
