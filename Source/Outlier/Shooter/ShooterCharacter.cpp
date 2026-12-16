@@ -2657,9 +2657,10 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 		PublishWeaponWallAvoidance();
 		return;
 	}
+	const bool bWallPoseReady = WeaponWallShotPose.TryInitialize(*this, *Weapon, GetWorld()->GetTimeSeconds());
 	if (bWeaponChanged)
 	{
-		if (!WeaponWallShotPose.Initialize(*this, *Weapon))
+		if (!bWallPoseReady)
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[WallShotPose] Shooter=%s Weapon=%s: %s"),
 				*GetName(), *GetNameSafe(Weapon), *WeaponWallShotPose.GetDiagnostic());
@@ -2677,7 +2678,7 @@ void AShooterCharacter::UpdateWeaponWallAvoidance(float DeltaSeconds)
 	const FVector DetectionOrigin = GetBaseLeanViewLocation();
 	const FRotator AimRotation = GetBaseAimRotation();
 	FWeaponWallClearanceProbe ClearanceProbe;
-	if (Values)
+	if (Values && bWallPoseReady)
 	{
 		const FTransform View = GetWallShotViewTransform();
 		FTransform Muzzle;

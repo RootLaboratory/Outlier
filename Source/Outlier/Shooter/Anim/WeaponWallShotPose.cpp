@@ -182,6 +182,19 @@ bool FWeaponWallShotPose::Initialize(const AShooterCharacter& Shooter, const AWe
 	return bReady;
 }
 
+bool FWeaponWallShotPose::TryInitialize(const AShooterCharacter& Shooter, const AWeaponBase& Weapon, double WorldTime)
+{
+	if (bReady || WorldTime < NextInitializeTime)
+	{
+		return bReady;
+	}
+
+	// 무기 참조를 먼저 받아도 실제 메시와 애님 클래스가 준비되면 다시 기준 자세를 만든다.
+	const bool bInitialized = Initialize(Shooter, Weapon);
+	NextInitializeTime = WorldTime + 0.25;
+	return bInitialized;
+}
+
 bool FWeaponWallShotPose::Evaluate(const FWeaponWallAvoidanceState& State, const FWeaponValues& Values,
 	float AimAlpha, const FTransform& View, FTransform& OutMuzzle) const
 {
