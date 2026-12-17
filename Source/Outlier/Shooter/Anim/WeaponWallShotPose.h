@@ -11,6 +11,7 @@ struct FWeaponWallAvoidanceState;
 struct OUTLIER_API FWeaponWallShotPose
 {
 	bool Initialize(const AShooterCharacter& Shooter, const AWeaponBase& Weapon);
+	bool TryInitialize(const AShooterCharacter& Shooter, const AWeaponBase& Weapon, double WorldTime);
 	bool Evaluate(const FWeaponWallAvoidanceState& State, const FWeaponValues& Values,
 		float AimAlpha, const FTransform& View, FTransform& OutMuzzle) const;
 	void Reset() { *this = FWeaponWallShotPose(); }
@@ -22,4 +23,5 @@ private:
 	FTransform MeshToView = FTransform::Identity;
 	FString Diagnostic;
 	bool bReady = false;
+	double NextInitializeTime = 0.0;
 };

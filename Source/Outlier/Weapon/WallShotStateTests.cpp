@@ -149,11 +149,14 @@ bool FWallShotSharedStateTest::RunTest(const FString& Parameters)
 		Fixture.Wall->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		FWeaponWallAvoidanceState Authority;
 		FWeaponWallAvoidanceState Display;
+		const FWeaponWallClearanceProbe Clearance{ Fixture.Origin,
+			Fixture.Origin + Aim.RotateVector(FVector(40, Case.Position.Y, Case.Position.Z)),
+			Aim.Vector(), true, false };
 		const FString Label = FString::Printf(TEXT("%s/pitch=%.0f/dt=%.4f"), Case.Name, Pitch, Dt);
 		for (int32 Frame = 0; Frame < FMath::CeilToInt(2.0f / Dt); ++Frame)
 		{
-			Authority.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values);
-			Display.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values);
+			Authority.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values, 0.0f, Clearance);
+			Display.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values, 0.0f, Clearance);
 			Authority.UpdateAim(true, Dt, Values);
 			Display.UpdateAim(true, Dt, Values);
 			TestTrue(*(Label + TEXT(" same inputs/state/time")), SameState(Authority, Display));
@@ -182,7 +185,7 @@ bool FWallShotSharedStateTest::RunTest(const FString& Parameters)
 		// 해제는 실제 충돌 월드에서 벽을 제거한 뒤 진행한다. dt별 궤적의 동일성은 가정하지 않는다.
 		Fixture.Wall->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		for (int32 Frame = 0; Frame < FMath::CeilToInt(6.0f / Dt); ++Frame)
-			Authority.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values);
+			Authority.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, Dt, &Values, 0.0f, Clearance);
 		TestEqual(*(Label + TEXT(" release reaches zero")), Authority.GetShotBlendAlpha(), 0.0f);
 		TestTrue(*(Label + TEXT(" release offset within 0.1 cm")), Authority.ViewModelWallOffsetLoc.IsNearlyZero(0.1f));
 		TestTrue(*(Label + TEXT(" release rotation within 0.1 deg")), Authority.ViewModelWallOffsetRot.IsNearlyZero(0.1f));
@@ -220,8 +223,10 @@ bool FWallShotLeanClearanceTest::RunTest(const FString& Parameters)
 	{
 		State.Reset();
 		Fixture.PlaceWall(FVector(60, Side * 20, 0), FVector(2, 5, 10), FRotator::ZeroRotator);
-		Update({}, 60);
-		TestTrue(TEXT("Unleaned side probe drives avoidance"), State.WallAvoidSideAlpha > 0.0f);
+		const FWeaponWallClearanceProbe Unleaned{ Fixture.Origin,
+			Fixture.Origin + FVector(40, Side * 20, 0), FVector::ForwardVector, true, false };
+		Update(Unleaned, 60);
+		TestTrue(TEXT("Unleaned muzzle obstruction enables side avoidance"), State.WallAvoidSideAlpha > 0.0f);
 		const FWeaponWallClearanceProbe Open{ Fixture.Origin + FVector(0, Side * 30, 0),
 			Fixture.Origin + FVector(40, Side * 30, 0), FVector::ForwardVector, true, true };
 		Update(Open, 1);
@@ -238,8 +243,8 @@ bool FWallShotLeanClearanceTest::RunTest(const FString& Parameters)
 		Update(Blocked, 1);
 		TestTrue(TEXT("Muzzle starting inside a wall is blocked"), State.WallMuzzleBlockTargetAlpha > 0.0f);
 
-		Update({}, 60);
-		TestTrue(TEXT("Releasing Lean restores normal side detection"), State.WallAvoidSideAlpha > 0.0f);
+		Update(Unleaned, 60);
+		TestTrue(TEXT("Releasing Lean into an obstruction restores side avoidance"), State.WallAvoidSideAlpha > 0.0f);
 		FWeaponWallAvoidanceSnapshot Snapshot;
 		Snapshot.ServerTime = 1.0;
 		Snapshot.State = State;
@@ -250,6 +255,17 @@ bool FWallShotLeanClearanceTest::RunTest(const FString& Parameters)
 			Values, Frame.ServerTime, 0.0, MakeArrayView(&Frame, 1), Replayed));
 		TestTrue(TEXT("Replay preserves the same release"), SameState(State, Replayed));
 	}
+
+	State.Reset();
+	UBoxComponent* ViewObstruction = Fixture.AddBlocker();
+	ViewObstruction->SetBoxExtent(FVector(2, 2, 10));
+	ViewObstruction->SetWorldLocation(Fixture.Origin + FVector(26, 12, 0));
+	Fixture.PlaceWall(FVector(60, 20, 0), FVector(2, 5, 10), FRotator::ZeroRotator);
+	const FWeaponWallClearanceProbe ViewOnly{ Fixture.Origin, Fixture.Origin + FVector(65, 30, 0),
+		FVector::ForwardVector, true, false };
+	Update(ViewOnly, 1);
+	TestEqual(TEXT("Camera-to-muzzle obstruction alone does not drive muzzle avoidance"), State.WallMuzzleBlockTargetAlpha, 0.0f);
+	TestEqual(TEXT("Camera-to-muzzle obstruction alone does not enable side avoidance"), State.WallSideTargetAlpha, 0.0f);
 	return true;
 }
 
@@ -292,12 +308,21 @@ bool FWallShotVerticalClearanceTest::RunTest(const FString& Parameters)
 					}
 				};
 
-				// 기울어진 면의 법선은 Lean 상하 필터를 통과하고, 보조 프로브만 그 면을 스친다.
+				// 보조 프로브가 스친 상하 방향은 실제 총열 차단이 있을 때 적용한다.
 				Fixture.PlaceWall(FVector(60, LeanOffset, HeightSign * 20.0), FVector(5, 4, 1), Aim,
 					FRotator(HeightSign * -68.0, 0, 0));
 				Update({}, 60);
-				TestTrue(*(Label + TEXT(" invalid clearance keeps the vertical target")),
+				TestEqual(*(Label + TEXT(" invalid clearance cannot begin avoidance")), State.GetShotBlendAlpha(), 0.0f);
+				BarrelBlocker->SetWorldLocationAndRotation(
+					Fixture.Origin + Aim.RotateVector(MuzzleLocal + FVector(-10, 2.25, 0)), Aim);
+				BarrelBlocker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+				Fixture.World->GetPhysicsScene()->ProcessDeferredCreatePhysicsState();
+				Fixture.World->GetPhysicsScene()->Flush();
+				Update(Probe, 60);
+				TestTrue(*(Label + TEXT(" real barrel radius is blocked")), State.WallMuzzleBlockTargetAlpha > 0.0f);
+				TestTrue(*(Label + TEXT(" blocked barrel preserves the vertical target")),
 					(HeightSign > 0.0 ? State.WallCeilingTargetAlpha : State.WallTopEdgeTargetAlpha) > 0.0f);
+				BarrelBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				FWeaponWallAvoidanceSnapshot Snapshot;
 				Snapshot.ServerTime = 1.0;
 				Snapshot.State = State;
@@ -320,17 +345,6 @@ bool FWallShotVerticalClearanceTest::RunTest(const FString& Parameters)
 				TestTrue(*(Label + TEXT(" shot returns to view")),
 					State.ResolveShotTransform(View, AvoidedMuzzle, Shot) && Shot.Equals(View, 0.0001f));
 
-				// 중심선과 기존 Visibility 프로브를 비켜도 PhysicsBody에 걸린 총열 외곽은 차폐로 남는다.
-				BarrelBlocker->SetWorldLocationAndRotation(
-					Fixture.Origin + Aim.RotateVector(MuzzleLocal + FVector(-10, 2.25, 0)), Aim);
-				BarrelBlocker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-				Fixture.World->GetPhysicsScene()->ProcessDeferredCreatePhysicsState();
-				Fixture.World->GetPhysicsScene()->Flush();
-				Update(Probe, 1);
-				TestTrue(*(Label + TEXT(" real barrel radius is blocked")), State.WallMuzzleBlockTargetAlpha > 0.0f);
-				TestTrue(*(Label + TEXT(" blocked barrel preserves the vertical target")),
-					(HeightSign > 0.0 ? State.WallCeilingTargetAlpha : State.WallTopEdgeTargetAlpha) > 0.0f);
-				BarrelBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				Fixture.Wall->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
 				Fixture.PlaceWall(MuzzleLocal, FVector(1, 1, 1), Aim);
 				Update(Probe, 1);
@@ -340,7 +354,7 @@ bool FWallShotVerticalClearanceTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	// 상단 감지를 지워도 일반 자세의 옆벽 반응은 독립적으로 남아야 한다.
+	// 시점과 총열이 열려 있으면 가까운 옆벽도 회피 자세를 만들지 않는다.
 	const FRotator LevelAim = FRotator::ZeroRotator;
 	UBoxComponent* SideWall = Fixture.AddBlocker();
 	SideWall->SetBoxExtent(FVector(2, 3, 3));
@@ -351,7 +365,61 @@ bool FWallShotVerticalClearanceTest::RunTest(const FString& Parameters)
 	FWeaponWallAvoidanceState Combined;
 	Combined.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, LevelAim, DeltaSeconds, &Values, 0.0f, Centered);
 	TestEqual(TEXT("Independent side wall does not retain the ceiling target"), Combined.WallCeilingTargetAlpha, 0.0f);
-	TestTrue(TEXT("Independent side wall still drives avoidance"), Combined.WallSideTargetAlpha > 0.0f);
+	TestEqual(TEXT("A nearby side wall with an open muzzle does not drive avoidance"), Combined.WallSideTargetAlpha, 0.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWallShotCornerClearanceTest, "Outlier.Weapon.WallShot.CornerClearance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::EngineFilter)
+
+bool FWallShotCornerClearanceTest::RunTest(const FString& Parameters)
+{
+	FWallStateWorld Fixture;
+	if (!TestNotNull(TEXT("Collision world"), Fixture.World) || !TestNotNull(TEXT("Wall"), Fixture.Wall))
+	{
+		return false;
+	}
+
+	FWeaponValues Values = ControlledProbeSettings();
+	Values.WallTraceRadius = 8.0f;
+	Values.WallMuzzleBlockTraceRadius = 12.0f;
+	Values.WallVeryCloseStartAlpha = 0.2f;
+	Values.WallVeryCloseFullAlpha = 0.4f;
+	const float DeltaSeconds = 1.0f / 60.0f;
+
+	for (const double Pitch : { -25.0, 0.0, 25.0 })
+	{
+		const FRotator Aim(Pitch, 0.0, 0.0);
+		const FWeaponWallClearanceProbe Probe{ Fixture.Origin, Fixture.Origin + 40.0 * Aim.Vector(),
+			Aim.Vector(), true, false };
+		for (const double Side : { -1.0, 1.0 })
+		{
+			FWeaponWallAvoidanceState State;
+			Fixture.PlaceWall(FVector(45, Side * 10, 0), FVector(2, 3, 10), Aim);
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, DeltaSeconds, &Values, 0.0f);
+			TestEqual(TEXT("Missing clearance cannot start the close pose"), State.WallVeryCloseTargetAlpha, 0.0f);
+
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, DeltaSeconds, &Values, 0.0f, Probe);
+			TestEqual(TEXT("The open view and muzzle release the corner pose"), State.WallVeryCloseTargetAlpha, 0.0f);
+			TestEqual(TEXT("The same corner does not retain a side pose"), State.WallSideTargetAlpha, 0.0f);
+			TestEqual(TEXT("A wide muzzle sweep grazing an open corner does not start muzzle avoidance"), State.WallMuzzleBlockTargetAlpha, 0.0f);
+			TestEqual(TEXT("A wide muzzle sweep grazing an open corner does not start hard stop"), State.WallHardStopTargetAlpha, 0.0f);
+			TestTrue(TEXT("The open muzzle preserves the weapon pose"), State.ViewModelWallOffsetLoc.IsZero()
+				&& State.ViewModelWallOffsetRot.IsZero());
+
+			Fixture.PlaceWall(FVector(65, Side * 24, 0), FVector(20, 2, 10), Aim,
+				FRotator(0, -Side * 35, 0));
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, DeltaSeconds, &Values, 0.0f);
+			TestEqual(TEXT("Missing clearance data does not enable side avoidance"), State.WallSideTargetAlpha, 0.0f);
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, DeltaSeconds, &Values, 0.0f, Probe);
+			TestEqual(TEXT("Clearing the corner does not reintroduce a side pose"), State.WallSideTargetAlpha, 0.0f);
+
+			Fixture.PlaceWall(FVector(45, 0, 0), FVector(2, 8, 10), Aim);
+			State.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, Aim, DeltaSeconds, &Values, 0.0f, Probe);
+			TestTrue(TEXT("An actual wall still blocks the muzzle"), State.WallMuzzleBlockTargetAlpha > 0.0f);
+			TestTrue(TEXT("An actual wall still drives the close pose"), State.WallVeryCloseTargetAlpha > 0.0f);
+		}
+	}
 	return true;
 }
 
@@ -428,9 +496,11 @@ bool FWallShotStateResetTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("Reset world"), Fixture.World)) return false;
 	FWeaponValues Values = ControlledProbeSettings();
 	Fixture.PlaceWall(FVector(60, 0, 0), FVector(2, 100, 100), FRotator::ZeroRotator);
+	const FWeaponWallClearanceProbe Clearance{ Fixture.Origin, Fixture.Origin + FVector(40, 0, 0),
+		FVector::ForwardVector, true, false };
 	FWeaponWallAvoidanceState Active;
 	for (int32 Frame = 0; Frame < 60; ++Frame)
-		Active.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator::ZeroRotator, 1.0f / 60.0f, &Values);
+		Active.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator::ZeroRotator, 1.0f / 60.0f, &Values, 0.0f, Clearance);
 	if (!TestTrue(TEXT("Reset starts from active state"), Active.GetShotBlendAlpha() > 0.0f)) return false;
 	// 200ms 늦은 서버 상태를 받은 뒤에도 그 이후의 해제 입력을 재생해야 한다.
 	Fixture.Wall->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -505,8 +575,8 @@ bool FWallShotStateResetTest::RunTest(const FString& Parameters)
 	FWeaponWallAvoidanceState DisplayRoll;
 	for (int32 Frame = 0; Frame < 30; ++Frame)
 	{
-		NoRoll.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator::ZeroRotator, 0.016f, &Values);
-		DisplayRoll.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator(0, 0, 25), 0.016f, &Values);
+		NoRoll.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator::ZeroRotator, 0.016f, &Values, 0.0f, Clearance);
+		DisplayRoll.Update(Fixture.World, nullptr, nullptr, Fixture.Origin, FRotator(0, 0, 25), 0.016f, &Values, 0.0f, Clearance);
 	}
 	TestTrue(TEXT("Display roll does not enter wall detection"), SameState(NoRoll, DisplayRoll));
 
